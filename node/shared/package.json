@@ -1,0 +1,16 @@
+{
+  "name": "@mymofi/shared",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Code partagé par les services Node.js de MyMOFI",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./organisation": "./organisation.js",
+    "./middleware": "./middleware.js"
+  },
+  "dependencies": {
+    "jsonwebtoken": "^9.0.2"
+  }
+}

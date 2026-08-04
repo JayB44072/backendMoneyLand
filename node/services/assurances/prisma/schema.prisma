@@ -1,0 +1,149 @@
+// Service Assurances — MoneyLand Finances agit en intermédiaire.
+//
+// Chaque prime est ventilée entre une commission conservée par MoneyLand et un
+// montant reversé au partenaire (Sanlam, ICE Cameroun…). C'est le partenaire
+// qui porte le risque et gère la couverture.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["assurances"]
+}
+
+enum TypeAssurance {
+  Automobile
+  Transport
+  Maladie
+  Vie
+  Retraite
+  Incendie
+  Heritage
+  Voyage
+  Deces
+  ResponsabiliteCivile
+  AccidentIndividuel
+
+  @@schema("assurances")
+}
+
+model ProduitAssurance {
+  id   String        @id @default(uuid()) @db.Uuid
+  nom  String        @db.VarChar(150)
+  type TypeAssurance
+
+  partenaire  String  @db.VarChar(150)
+  description String? @db.Text
+
+  primeMensuelle    BigInt @map("prime_mensuelle")
+  montantCouverture BigInt @map("montant_couverture")
+
+  // Part de la prime que MoneyLand conserve ; le reste part au partenaire.
+  tauxCommissionMl Decimal @map("taux_commission_ml") @db.Decimal(5, 4)
+
+  actif     Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  souscriptions SouscriptionAssurance[]
+
+  @@index([type])
+  @@map("produits_assurance")
+  @@schema("assurances")
+}
+
+enum StatutSouscription {
+  active
+  suspendue
+  resiliee
+  expiree
+
+  @@schema("assurances")
+}
+
+model SouscriptionAssurance {
+  id        String @id @default(uuid()) @db.Uuid
+  reference String @unique @db.VarChar(40)
+
+  clientId  String @map("client_id") @db.Uuid
+  compteId  String @map("compte_id") @db.Uuid
+  produitId String @map("produit_id") @db.Uuid
+
+  primeMensuelle    BigInt @map("prime_mensuelle")
+  commissionMl      BigInt @map("commission_ml")
+  montantPartenaire BigInt @map("montant_partenaire")
+
+  referencePartenaire String? @map("reference_partenaire") @db.VarChar(100)
+
+  dateDebut DateTime @map("date_debut") @db.Date
+  dateFin   DateTime @map("date_fin") @db.Date
+
+  statut     StatutSouscription @default(active)
+  agenceCode String             @map("agence_code") @db.VarChar(20)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  produit    ProduitAssurance      @relation(fields: [produitId], references: [id])
+  sinistres  Sinistre[]
+  versements VersementPartenaire[]
+
+  @@index([clientId])
+  @@index([statut])
+  @@map("souscriptions_assurance")
+  @@schema("assurances")
+}
+
+enum StatutSinistre {
+  declare
+  en_traitement
+  accepte
+  refuse
+  rembourse
+
+  @@schema("assurances")
+}
+
+model Sinistre {
+  id             String @id @default(uuid()) @db.Uuid
+  souscriptionId String @map("souscription_id") @db.Uuid
+
+  dateSinistre DateTime @map("date_sinistre") @db.Date
+  description  String   @db.Text
+
+  montantReclame   BigInt  @map("montant_reclame")
+  montantRembourse BigInt? @map("montant_rembourse")
+
+  statut              StatutSinistre @default(declare)
+  motifRefus          String?        @map("motif_refus") @db.Text
+  referencePartenaire String?        @map("reference_partenaire") @db.VarChar(100)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  souscription SouscriptionAssurance @relation(fields: [souscriptionId], references: [id])
+
+  @@index([souscriptionId])
+  @@index([statut])
+  @@map("sinistres")
+  @@schema("assurances")
+}
+
+model VersementPartenaire {
+  id             String @id @default(uuid()) @db.Uuid
+  souscriptionId String @map("souscription_id") @db.Uuid
+
+  montant       BigInt
+  dateVersement DateTime @map("date_versement") @db.Date
+  reference     String?  @db.VarChar(100)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  souscription SouscriptionAssurance @relation(fields: [souscriptionId], references: [id])
+
+  @@index([souscriptionId])
+  @@map("versements_partenaire")
+  @@schema("assurances")
+}

@@ -1,0 +1,14 @@
+{
+  "name": "mymofi-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API Gateway — point d'entrée unique de MyMOFI",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

@@ -1,0 +1,132 @@
+// Service Config — préférences utilisateur et configuration système.
+//
+// Les préférences suivent l'utilisateur entre le mobile et le desktop.
+// La configuration système porte les seuils et taux pilotés par la DG :
+// aucun de ces nombres n'est codé en dur dans les services.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["preferences"]
+}
+
+enum Theme {
+  clair
+  sombre
+  systeme
+
+  @@schema("preferences")
+}
+
+enum Langue {
+  fr
+  en
+
+  @@schema("preferences")
+}
+
+model PreferenceUtilisateur {
+  utilisateurId String @id @map("utilisateur_id") @db.Uuid
+
+  theme  Theme  @default(systeme)
+  langue Langue @default(fr)
+
+  notifPushActive   Boolean @default(true) @map("notif_push_active")
+  notifTransactions Boolean @default(true) @map("notif_transactions")
+  notifOffres       Boolean @default(true) @map("notif_offres")
+  notifRappels      Boolean @default(true) @map("notif_rappels")
+  notifMisesAJour   Boolean @default(true) @map("notif_mises_a_jour")
+
+  // Les alertes de sécurité ne se désactivent pas : un client doit toujours
+  // être averti d'une connexion suspecte ou d'un retrait important.
+  notifSecurite Boolean @default(true) @map("notif_securite")
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("preferences_utilisateur")
+  @@schema("preferences")
+}
+
+enum TypeValeur {
+  entier
+  decimal
+  texte
+  booleen
+
+  @@schema("preferences")
+}
+
+model ConfigurationSysteme {
+  cle        String     @id @db.VarChar(100)
+  valeur     String     @db.Text
+  typeValeur TypeValeur @map("type_valeur")
+
+  description String? @db.Text
+  // Certains paramètres sont lus par les applications clientes, d'autres
+  // restent internes au backend.
+  publique    Boolean @default(false)
+
+  modifiePar String?  @map("modifie_par") @db.Uuid
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("configuration_systeme")
+  @@schema("preferences")
+}
+
+// ═══ NOTIFICATIONS ═════════════════════════════════════════════════════════
+// Hub central : les autres services créent des notifications via l'endpoint
+// interne ; l'app mobile les lit ici et reçoit le push Expo.
+
+enum TypeNotification {
+  transaction
+  compte
+  credit
+  epargne
+  assurance
+  securite
+  information
+
+  @@schema("preferences")
+}
+
+model Notification {
+  id            String @id @default(uuid()) @db.Uuid
+  utilisateurId String @map("utilisateur_id") @db.Uuid
+
+  titre   String           @db.VarChar(150)
+  message String           @db.Text
+  type    TypeNotification @default(information)
+
+  lu     Boolean   @default(false)
+  luLe   DateTime? @map("lu_le")
+
+  // Référence facultative vers l'objet concerné (compte, transaction…)
+  cibleId String? @map("cible_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([utilisateurId, lu])
+  @@index([utilisateurId, createdAt(sort: Desc)])
+  @@map("notifications")
+  @@schema("preferences")
+}
+
+// Jeton Expo Push d'un appareil. Un utilisateur peut avoir plusieurs
+// appareils ; le jeton est remplacé quand Expo le renouvelle.
+model JetonPush {
+  id            String @id @default(uuid()) @db.Uuid
+  utilisateurId String @map("utilisateur_id") @db.Uuid
+
+  jeton      String @unique @db.VarChar(200)
+  plateforme String @default("android") @db.VarChar(10)
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([utilisateurId])
+  @@map("jetons_push")
+  @@schema("preferences")
+}

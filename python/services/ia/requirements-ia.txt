@@ -1,0 +1,22 @@
+# Bibliothèques d'analyse — MyMOFI Service IA
+#
+# Environ 3 à 4 Go une fois installées. Le service fonctionne sans elles :
+# les routes concernées renvoient alors une erreur 503 explicite.
+#
+# Installation :
+#   pip install -r requirements-ia.txt
+
+# ─── Comparaison de visages : CNI vs selfie ────────────────────────────────
+deepface==0.0.93
+tf-keras==2.18.0
+
+# ─── Lecture automatique des documents ─────────────────────────────────────
+easyocr==1.7.2
+
+# ─── Traitement d'image : détection de falsification ───────────────────────
+opencv-python-headless==4.10.0.84
+numpy==2.2.1
+
+# ─── Apprentissage : détection de fraude, prévisions ───────────────────────
+scikit-learn==1.6.0
+pandas==2.2.3

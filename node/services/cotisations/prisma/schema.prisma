@@ -1,0 +1,347 @@
+// Service Cotisations — épargnes, collectes aladji, parts sociales,
+// fonds de solidarité et tontines.
+//
+// Tous les montants sont en FCFA entiers (BigInt) — jamais de décimales.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["cotisations"]
+}
+
+// ═══ ÉPARGNES ══════════════════════════════════════════════════════════════
+
+enum TypeEpargne {
+  classique
+  a_terme
+
+  @@schema("cotisations")
+}
+
+enum StatutEpargne {
+  actif
+  atteint
+  cloture
+
+  @@schema("cotisations")
+}
+
+model PlanEpargne {
+  id       String @id @default(uuid()) @db.Uuid
+  clientId String @map("client_id") @db.Uuid
+  compteId String @map("compte_id") @db.Uuid
+
+  type        TypeEpargne
+  tauxInteret Decimal     @map("taux_interet") @db.Decimal(5, 2)
+
+  // Renseignés uniquement pour les plans à terme.
+  montantObjectif BigInt?   @map("montant_objectif")
+  dureeMois       Int?      @map("duree_mois")
+  dateEcheance    DateTime? @map("date_echeance") @db.Date
+
+  statut     StatutEpargne @default(actif)
+  agenceCode String        @map("agence_code") @db.VarChar(20)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  operations OperationEpargne[]
+
+  @@index([clientId])
+  @@index([statut])
+  @@map("plans_epargne")
+  @@schema("cotisations")
+}
+
+enum TypeOperationEpargne {
+  depot
+  retrait
+  interet
+
+  @@schema("cotisations")
+}
+
+model OperationEpargne {
+  id     String               @id @default(uuid()) @db.Uuid
+  planId String               @map("plan_id") @db.Uuid
+  type   TypeOperationEpargne
+
+  montant    BigInt
+  soldeAvant BigInt @map("solde_avant")
+  soldeApres BigInt @map("solde_apres")
+
+  effectuePar String   @map("effectue_par") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  plan PlanEpargne @relation(fields: [planId], references: [id])
+
+  @@index([planId])
+  @@map("operations_epargne")
+  @@schema("cotisations")
+}
+
+// ═══ COLLECTES JOURNALIÈRES (ALADJI) ═══════════════════════════════════════
+
+enum FrequenceCollecte {
+  quotidien
+  hebdomadaire
+
+  @@schema("cotisations")
+}
+
+model PlanCollecte {
+  id       String @id @default(uuid()) @db.Uuid
+  clientId String @map("client_id") @db.Uuid
+  agentId  String @map("agent_id") @db.Uuid
+
+  montantJournalier BigInt            @map("montant_journalier")
+  frequence         FrequenceCollecte @default(quotidien)
+  compteDestination String            @map("compte_destination") @db.Uuid
+
+  actif      Boolean @default(true)
+  agenceCode String  @map("agence_code") @db.VarChar(20)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  collectes Collecte[]
+
+  @@index([agentId])
+  @@index([clientId])
+  @@map("plans_collecte")
+  @@schema("cotisations")
+}
+
+enum StatutCollecte {
+  collectee
+  validee
+  annulee
+
+  @@schema("cotisations")
+}
+
+model Collecte {
+  id        String @id @default(uuid()) @db.Uuid
+  reference String @unique @db.VarChar(40)
+
+  planId  String @map("plan_id") @db.Uuid
+  agentId String @map("agent_id") @db.Uuid
+
+  montant      BigInt
+  dateCollecte DateTime @map("date_collecte") @db.Date
+
+  statut    StatutCollecte @default(collectee)
+  validePar String?        @map("valide_par") @db.Uuid
+  valideLe  DateTime?      @map("valide_le")
+
+  agenceCode String   @map("agence_code") @db.VarChar(20)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  plan PlanCollecte @relation(fields: [planId], references: [id])
+
+  @@index([agentId, dateCollecte])
+  @@index([statut])
+  @@map("collectes")
+  @@schema("cotisations")
+}
+
+// ═══ PARTS SOCIALES ════════════════════════════════════════════════════════
+
+enum StatutParts {
+  actif
+  revendu
+  expire
+
+  @@schema("cotisations")
+}
+
+model SouscriptionParts {
+  id       String @id @default(uuid()) @db.Uuid
+  clientId String @map("client_id") @db.Uuid
+
+  nombreParts  Int    @map("nombre_parts")
+  // Prix unitaire figé au moment de l'achat.
+  valeurPart   BigInt @map("valeur_part")
+  montantTotal BigInt @map("montant_total")
+
+  tauxCommission    Decimal @map("taux_commission") @db.Decimal(5, 4)
+  montantCommission BigInt  @map("montant_commission")
+
+  statut           StatutParts @default(actif)
+  dateSouscription DateTime    @map("date_souscription") @db.Date
+  agenceCode       String      @map("agence_code") @db.VarChar(20)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  dividendes Dividende[]
+
+  @@index([clientId])
+  @@map("souscriptions_parts")
+  @@schema("cotisations")
+}
+
+model Dividende {
+  id             String @id @default(uuid()) @db.Uuid
+  souscriptionId String @map("souscription_id") @db.Uuid
+
+  exerciceAnnee Int     @map("exercice_annee")
+  tauxDividende Decimal @map("taux_dividende") @db.Decimal(5, 2)
+  montant       BigInt
+
+  verseLe   DateTime? @map("verse_le") @db.Date
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  souscription SouscriptionParts @relation(fields: [souscriptionId], references: [id])
+
+  @@index([souscriptionId])
+  @@map("dividendes")
+  @@schema("cotisations")
+}
+
+// ═══ FONDS DE SOLIDARITÉ ═══════════════════════════════════════════════════
+
+enum TypeContribution {
+  cotisation
+  remboursement
+
+  @@schema("cotisations")
+}
+
+model ContributionFonds {
+  id       String @id @default(uuid()) @db.Uuid
+  clientId String @map("client_id") @db.Uuid
+
+  montant BigInt
+  type    TypeContribution @default(cotisation)
+
+  effectuePar String   @map("effectue_par") @db.Uuid
+  agenceCode  String   @map("agence_code") @db.VarChar(20)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([clientId])
+  @@map("contributions_fonds")
+  @@schema("cotisations")
+}
+
+enum StatutDemandeFonds {
+  soumise
+  approuvee
+  refusee
+  versee
+
+  @@schema("cotisations")
+}
+
+model DemandeFonds {
+  id       String @id @default(uuid()) @db.Uuid
+  clientId String @map("client_id") @db.Uuid
+
+  motif          String  @db.Text
+  montantDemande BigInt  @map("montant_demande")
+  montantAccorde BigInt? @map("montant_accorde")
+
+  statut     StatutDemandeFonds @default(soumise)
+  motifRefus String?            @map("motif_refus") @db.Text
+  traitePar  String?            @map("traite_par") @db.Uuid
+  traiteLe   DateTime?          @map("traite_le")
+
+  agenceCode String   @map("agence_code") @db.VarChar(20)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([clientId])
+  @@index([statut])
+  @@map("demandes_fonds")
+  @@schema("cotisations")
+}
+
+// ═══ TONTINES ══════════════════════════════════════════════════════════════
+
+enum FrequenceTontine {
+  hebdo
+  mensuel
+
+  @@schema("cotisations")
+}
+
+enum StatutTontine {
+  en_attente
+  active
+  terminee
+  annulee
+
+  @@schema("cotisations")
+}
+
+model Tontine {
+  id         String @id @default(uuid()) @db.Uuid
+  nom        String @db.VarChar(150)
+  createurId String @map("createur_id") @db.Uuid
+
+  miseParTour   BigInt           @map("mise_par_tour")
+  frequence     FrequenceTontine @default(mensuel)
+  nombreMembres Int              @map("nombre_membres")
+  tourActuel    Int              @default(1) @map("tour_actuel")
+
+  statut     StatutTontine @default(en_attente)
+  agenceCode String        @map("agence_code") @db.VarChar(20)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  membres     MembreTontine[]
+  cotisations CotisationTontine[]
+
+  @@index([createurId])
+  @@map("tontines")
+  @@schema("cotisations")
+}
+
+model MembreTontine {
+  id        String @id @default(uuid()) @db.Uuid
+  tontineId String @map("tontine_id") @db.Uuid
+  clientId  String @map("client_id") @db.Uuid
+
+  // Tour auquel ce membre reçoit la cagnotte.
+  ordreReception Int?    @map("ordre_reception")
+  aRecu          Boolean @default(false) @map("a_recu")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tontine     Tontine             @relation(fields: [tontineId], references: [id])
+  cotisations CotisationTontine[]
+
+  @@unique([tontineId, clientId])
+  @@map("membres_tontine")
+  @@schema("cotisations")
+}
+
+enum StatutCotisationTontine {
+  paye
+  en_attente
+  retard
+
+  @@schema("cotisations")
+}
+
+model CotisationTontine {
+  id        String @id @default(uuid()) @db.Uuid
+  tontineId String @map("tontine_id") @db.Uuid
+  membreId  String @map("membre_id") @db.Uuid
+
+  numeroTour Int                     @map("numero_tour")
+  montant    BigInt
+  statut     StatutCotisationTontine @default(en_attente)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tontine Tontine       @relation(fields: [tontineId], references: [id])
+  membre  MembreTontine @relation(fields: [membreId], references: [id])
+
+  @@unique([tontineId, membreId, numeroTour])
+  @@map("cotisations_tontine")
+  @@schema("cotisations")
+}
