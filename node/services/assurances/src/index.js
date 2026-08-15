@@ -12,7 +12,7 @@ import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne,
+  authentifier, exigerRole, valider, ok, cree, error, interne,
   asyncHandler, gestionnaireErreurs,
 } from '../../../shared/middleware.js';
 import { ROLES, formaterFcfa, voitToutLeReseau } from '../../../shared/organisation.js';
@@ -90,7 +90,7 @@ function routes() {
   // Le catalogue engage les accords avec les partenaires : DG uniquement.
   r.post('/produits', exigerRole(ROLES.DIRECTION_GENERALE), valider(schemaProduit),
     asyncHandler(async (req, res) => {
-      const d = req.donnees;
+      const d = req.data;
       try {
         const produit = await prisma.produitAssurance.create({
           data: {
@@ -135,7 +135,7 @@ function routes() {
     ROLES.GUICHETIERE, ROLES.DIRECTEUR_AGENCE,
     ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
   ), valider(schemaSouscription), asyncHandler(async (req, res) => {
-    const { clientId, compteId, produitId, dureeMois } = req.donnees;
+    const { clientId, compteId, produitId, dureeMois } = req.data;
 
     try {
       const souscription = await prisma.$transaction(async (tx) => {
@@ -180,7 +180,7 @@ function routes() {
 
       cree(res, { ...souscription, typeAssurance: souscription.produit.type });
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'assurances/souscription');
     }
   }));
@@ -206,7 +206,7 @@ function routes() {
   }));
 
   r.post('/sinistres', valider(schemaSinistre), asyncHandler(async (req, res) => {
-    const { souscriptionId, dateSinistre, description, montantReclame } = req.donnees;
+    const { souscriptionId, dateSinistre, description, montantReclame } = req.data;
 
     try {
       const sinistre = await prisma.$transaction(async (tx) => {
@@ -246,7 +246,7 @@ function routes() {
 
       cree(res, sinistre);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'assurances/declaration-sinistre');
     }
   }));
@@ -254,13 +254,13 @@ function routes() {
   r.patch('/sinistres/:id', exigerRole(
     ROLES.DIRECTEUR_AGENCE, ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
   ), valider(schemaTraitementSinistre), asyncHandler(async (req, res) => {
-    const { statut, montantRembourse, motifRefus, referencePartenaire } = req.donnees;
+    const { statut, montantRembourse, motifRefus, referencePartenaire } = req.data;
 
     if (statut === 'refuse' && !motifRefus?.trim()) {
-      return erreur(res, 400, 'Un motif est obligatoire pour refuser un sinistre', 'MOTIF_REQUIS');
+      return error(res, 400, 'Un motif est obligatoire pour refuser un sinistre', 'MOTIF_REQUIS');
     }
     if (statut === 'rembourse' && !montantRembourse) {
-      return erreur(res, 400, 'Précisez le montant remboursé', 'MONTANT_REQUIS');
+      return error(res, 400, 'Précisez le montant remboursé', 'MONTANT_REQUIS');
     }
 
     try {

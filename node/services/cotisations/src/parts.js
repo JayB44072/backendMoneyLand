@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne, asyncHandler,
+  authentifier, exigerRole, valider, ok, cree, error, interne, asyncHandler,
 } from '../../../shared/middleware.js';
 import {
   ROLES, VALEUR_PART_SOCIALE, TAUX_COMMISSION_PARTS,
@@ -56,7 +56,7 @@ export function routesParts(prisma) {
   // ─── Souscription ─────────────────────────────────────────────────────────
 
   r.post('/', gestion, valider(schemaSouscription), asyncHandler(async (req, res) => {
-    const { clientId, nombreParts } = req.donnees;
+    const { clientId, nombreParts } = req.data;
 
     try {
       const souscription = await prisma.$transaction(async (tx) => {
@@ -79,7 +79,7 @@ export function routesParts(prisma) {
 
       cree(res, souscription);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'parts/souscription');
     }
   }));
@@ -136,10 +136,10 @@ export function routesParts(prisma) {
   // La distribution des dividendes engage tout l'exercice : réservée à la DG.
   r.post('/dividendes/distribution', exigerRole(ROLES.DIRECTION_GENERALE),
     valider(schemaDividende), asyncHandler(async (req, res) => {
-      const { exerciceAnnee, tauxDividende } = req.donnees;
+      const { exerciceAnnee, tauxDividende } = req.data;
 
       try {
-        const resultat = await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx) => {
           const dejaFait = await tx.dividende.findFirst({ where: { exerciceAnnee } });
           if (dejaFait) {
             throw new ErreurMetier(400,
@@ -169,12 +169,12 @@ export function routesParts(prisma) {
         });
 
         cree(res, {
-          ...resultat,
+          ...result,
           message: `Dividendes ${exerciceAnnee} distribués : ${formaterFcfa(resultat.totalDistribue)} ` +
             `sur ${resultat.nombreSouscriptions} souscription(s).`,
         });
       } catch (e) {
-        if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+        if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
         interne(res, e, 'parts/distribution-dividendes');
       }
     }));

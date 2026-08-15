@@ -25,3 +25,5 @@ npm-debug.log*
 # Système
 .DS_Store
 Thumbs.db
+
+python/services/ia/venv312

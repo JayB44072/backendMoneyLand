@@ -21,18 +21,18 @@ import (
 // a été déposée dans la même transaction que l'écriture métier, ce qui garantit
 // qu'aucune opération enregistrée localement ne peut être perdue.
 type Pousseur struct {
-	db          *gorm.DB
+	db           *gorm.DB
 	agenceLocale string
-	urlSiege    string
-	client      *http.Client
-	estSiege    bool
+	urlSiege     string
+	client       *http.Client
+	estSiege     bool
 }
 
 // Cadence de vidage de la file.
 const (
-	intervalleSync   = 30 * time.Second
-	lotMaximum       = 100
-	tentativesMax    = 10
+	intervalleSync = 30 * time.Second
+	lotMaximum     = 100
+	tentativesMax  = 10
 )
 
 func NouveauPousseur(db *gorm.DB, agenceLocale, urlSiege string, estSiege bool) *Pousseur {
@@ -74,6 +74,10 @@ func (p *Pousseur) vider() {
 	maintenant := time.Now()
 	err := p.db.
 		Where("statut IN ?", []audit.StatutSync{audit.SyncEnAttente, audit.SyncEchec}).
+		// On ne pousse que ses propres écritures. Sans ce filtre, un poste qui
+		// aurait reçu des opérations d'une autre agence les lui renverrait :
+		// la boucle ferait remonter indéfiniment les mêmes mouvements.
+		Where("agence_source = ?", p.agenceLocale).
 		Where("tentatives < ?", tentativesMax).
 		Where("prochaine_tentative IS NULL OR prochaine_tentative <= ?", maintenant).
 		Order("created_at").
@@ -108,7 +112,7 @@ func (p *Pousseur) vider() {
 
 // envoyer transmet une opération au siège.
 func (p *Pousseur) envoyer(op audit.QueueSync) error {
-	corps, err := json.Marshal(map[string]any{
+	body, err := json.Marshal(map[string]any{
 		"agenceSource":     op.AgenceSource,
 		"schemaCible":      op.SchemaCible,
 		"tableCible":       op.TableCible,
@@ -121,7 +125,7 @@ func (p *Pousseur) envoyer(op audit.QueueSync) error {
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, p.urlSiege+"/sync/reception", bytes.NewReader(corps))
+	req, err := http.NewRequest(http.MethodPost, p.urlSiege+"/sync/reception", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

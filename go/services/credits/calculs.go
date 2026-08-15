@@ -47,11 +47,11 @@ type PlanRemboursement struct {
 }
 
 type LigneEcheance struct {
-	Numero    int
-	Date      string
-	Capital   int64
-	Interet   int64
-	Total     int64
+	Numero  int
+	Date    string
+	Capital int64
+	Interet int64
+	Total   int64
 }
 
 // CalculerPlan produit l'échéancier complet d'un crédit.

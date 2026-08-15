@@ -51,8 +51,8 @@ type Transaction struct {
 	CompteID            uuid.UUID  `gorm:"type:uuid;not null;index" json:"compteId"`
 	CompteDestinationID *uuid.UUID `gorm:"type:uuid;index" json:"compteDestinationId"`
 
-	Type   TypeTransaction `gorm:"size:30;not null;index" json:"type"`
-	Canal  CanalTransaction `gorm:"size:20;not null" json:"canal"`
+	Type   TypeTransaction   `gorm:"size:30;not null;index" json:"type"`
+	Canal  CanalTransaction  `gorm:"size:20;not null" json:"canal"`
 	Statut StatutTransaction `gorm:"size:30;not null;default:'confirme';index" json:"statut"`
 
 	Montant           int64 `gorm:"not null" json:"montant"`
@@ -93,9 +93,10 @@ func (Transaction) TableName() string { return "transactions.transactions" }
 // Le service Transactions écrit le solde par UPDATE ciblé sous verrou, mais ne
 // possède pas la table : la propriété reste au service Comptes.
 type CompteLecture struct {
-	ID           uuid.UUID                `gorm:"type:uuid;primaryKey"`
-	ClientID     uuid.UUID                `gorm:"type:uuid"`
-	NumeroCompte string                   `gorm:"size:30"`
+	ID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	// Titulaire du compte dans auth.utilisateurs — source de vérité des clients.
+	UtilisateurID uuid.UUID                `gorm:"type:uuid"`
+	NumeroCompte  string                   `gorm:"size:30"`
 	Type         organisation.CodeProduit `gorm:"size:5"`
 	Solde        int64
 	Statut       string `gorm:"size:20"`

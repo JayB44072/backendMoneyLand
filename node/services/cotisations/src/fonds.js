@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne, asyncHandler,
+  authentifier, exigerRole, valider, ok, cree, error, interne, asyncHandler,
 } from '../../../shared/middleware.js';
 import { ROLES, formaterFcfa, voitToutLeReseau } from '../../../shared/organisation.js';
 import { ErreurMetier } from './epargnes.js';
@@ -41,7 +41,7 @@ export function routesFonds(prisma) {
   // ─── Contributions ────────────────────────────────────────────────────────
 
   r.post('/contributions', gestion, valider(schemaContribution), asyncHandler(async (req, res) => {
-    const { clientId, montant: mnt, type } = req.donnees;
+    const { clientId, montant: mnt, type } = req.data;
 
     try {
       const contribution = await prisma.contributionFonds.create({
@@ -81,7 +81,7 @@ export function routesFonds(prisma) {
   // ─── Demandes d'aide ──────────────────────────────────────────────────────
 
   r.post('/demandes', gestion, valider(schemaDemande), asyncHandler(async (req, res) => {
-    const { clientId, motif, montantDemande } = req.donnees;
+    const { clientId, motif, montantDemande } = req.data;
 
     try {
       const demande = await prisma.$transaction(async (tx) => {
@@ -128,7 +128,7 @@ export function routesFonds(prisma) {
 
       cree(res, demande);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'fonds/demande');
     }
   }));
@@ -158,14 +158,14 @@ export function routesFonds(prisma) {
   r.patch('/demandes/:id', exigerRole(
     ROLES.DIRECTEUR_AGENCE, ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
   ), valider(schemaTraitement), asyncHandler(async (req, res) => {
-    const { decision, montantAccorde, motif } = req.donnees;
+    const { decision, montantAccorde, motif } = req.data;
     const id = req.params.id;
 
     if (decision === 'refuser' && !motif?.trim()) {
-      return erreur(res, 400, 'Un motif est obligatoire pour refuser une demande', 'MOTIF_REQUIS');
+      return error(res, 400, 'Un motif est obligatoire pour refuser une demande', 'MOTIF_REQUIS');
     }
     if (decision === 'approuver' && !montantAccorde) {
-      return erreur(res, 400, 'Précisez le montant accordé', 'MONTANT_REQUIS');
+      return error(res, 400, 'Précisez le montant accordé', 'MONTANT_REQUIS');
     }
 
     try {
@@ -195,7 +195,7 @@ export function routesFonds(prisma) {
 
       ok(res, demande);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'fonds/traitement');
     }
   }));

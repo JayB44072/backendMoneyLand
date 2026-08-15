@@ -23,10 +23,10 @@ function secret() {
  * `req.utilisateur`. Le code agence vient du jeton, jamais du corps de la
  * requête : sinon un poste compromis agirait au nom d'une autre agence.
  */
-export function authentifier(req, res, suite) {
+export function authentifier(req, res, next) {
   const entete = req.headers.authorization;
   if (!entete?.startsWith('Bearer ')) {
-    return erreur(res, 401, 'Authentification requise', 'NON_AUTHENTIFIE');
+    return error(res, 401, 'Authentification requise', 'NON_AUTHENTIFIE');
   }
 
   try {
@@ -36,19 +36,19 @@ export function authentifier(req, res, suite) {
       role: claims.role,
       agenceCode: claims.agence,
     };
-    suite();
+    next();
   } catch {
-    return erreur(res, 401, 'Session expirée, veuillez vous reconnecter', 'SESSION_EXPIREE');
+    return error(res, 401, 'Session expirée, veuillez vous reconnecter', 'SESSION_EXPIREE');
   }
 }
 
 /** N'autorise que les rôles listés. À poser après `authentifier`. */
 export function exigerRole(...roles) {
-  return (req, res, suite) => {
+  return (req, res, next) => {
     if (!req.utilisateur || !roles.includes(req.utilisateur.role)) {
-      return erreur(res, 403, 'Action non autorisée pour votre rôle', 'NON_AUTORISE');
+      return error(res, 403, 'Action non autorisée pour votre rôle', 'NON_AUTORISE');
     }
-    suite();
+    next();
   };
 }
 
@@ -57,48 +57,48 @@ export function exigerRole(...roles) {
  * d'erreur est renvoyé tel quel : il est rédigé pour l'utilisateur final.
  */
 export function valider(schema) {
-  return (req, res, suite) => {
+  return (req, res, next) => {
     const analyse = schema.safeParse(req.body);
     if (!analyse.success) {
       const premier = analyse.error.issues[0];
-      const chemin = premier.path.join('.');
-      return erreur(
+      const path = premier.path.join('.');
+      return error(
         res,
         400,
-        chemin ? `${chemin} : ${premier.message}` : premier.message,
+        path ? `${chemin} : ${premier.message}` : premier.message,
         'DONNEES_INVALIDES',
       );
     }
-    req.donnees = analyse.data;
-    suite();
+    req.data = analyse.data;
+    next();
   };
 }
 
 /** Idem pour les paramètres de requête (query string). */
 export function validerQuery(schema) {
-  return (req, res, suite) => {
+  return (req, res, next) => {
     const analyse = schema.safeParse(req.query);
     if (!analyse.success) {
       const premier = analyse.error.issues[0];
-      return erreur(res, 400, premier.message, 'DONNEES_INVALIDES');
+      return error(res, 400, premier.message, 'DONNEES_INVALIDES');
     }
     req.filtres = analyse.data;
-    suite();
+    next();
   };
 }
 
 // ─── Réponses ────────────────────────────────────────────────────────────────
 
-export function erreur(res, statut, message, code) {
+export function error(res, statut, message, code) {
   return res.status(statut).json({ message, code });
 }
 
-export function ok(res, donnees) {
-  return res.json(serialiser(donnees));
+export function ok(res, data) {
+  return res.json(serialiser(data));
 }
 
-export function cree(res, donnees) {
-  return res.status(201).json(serialiser(donnees));
+export function cree(res, data) {
+  return res.status(201).json(serialiser(data));
 }
 
 /**
@@ -107,7 +107,7 @@ export function cree(res, donnees) {
  */
 export function interne(res, err, contexte) {
   console.error(`error [${contexte}]:`, err);
-  return erreur(
+  return error(
     res,
     500,
     'Une erreur est survenue. Réessayez ou contactez le support.',
@@ -132,12 +132,12 @@ export function serialiser(valeur) {
 
 /** Capture les rejets d'un handler async pour éviter les crashs silencieux. */
 export function asyncHandler(handler) {
-  return (req, res, suite) => Promise.resolve(handler(req, res, suite)).catch(suite);
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
 /** Gestionnaire d'erreurs à monter en dernier sur l'application Express. */
 export function gestionnaireErreurs(err, _req, res, _suite) {
   console.error('unhandled error:', err);
   if (res.headersSent) return;
-  erreur(res, 500, 'Une erreur est survenue. Réessayez ou contactez le support.', 'ERREUR_INTERNE');
+  error(res, 500, 'Une erreur est survenue. Réessayez ou contactez le support.', 'ERREUR_INTERNE');
 }

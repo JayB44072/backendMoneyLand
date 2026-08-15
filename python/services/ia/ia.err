@@ -1,0 +1,6 @@
+INFO:     Started server process [5208]
+INFO:     Waiting for application startup.
+2026-08-15 02:48:10,701 INFO ia ia: schema tables ensured
+2026-08-15 02:48:39,569 WARNING ia ia: comparaison_visages unavailable — related endpoints return 503
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8089 (Press CTRL+C to quit)

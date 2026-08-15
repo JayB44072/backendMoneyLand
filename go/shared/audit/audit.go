@@ -16,36 +16,39 @@ import (
 
 // JournalAudit trace qui a fait quoi, quand et depuis quelle agence.
 type JournalAudit struct {
-	ID              uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
-	UtilisateurID   uuid.UUID       `gorm:"type:uuid;not null;index"`
-	Action          string          `gorm:"size:100;not null;index"`
-	SchemaCible     string          `gorm:"size:50"`
-	TableCible      string          `gorm:"size:100"`
-	EnregistrementID *uuid.UUID     `gorm:"type:uuid"`
-	Details         json.RawMessage `gorm:"type:jsonb"`
-	IP              string          `gorm:"size:45"`
-	AgenceCode      string          `gorm:"size:20;not null;index"`
-	CreatedAt       time.Time
+	ID               uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	UtilisateurID    uuid.UUID       `gorm:"type:uuid;not null;index"`
+	Action           string          `gorm:"size:100;not null;index"`
+	SchemaCible      string          `gorm:"size:50"`
+	TableCible       string          `gorm:"size:100"`
+	EnregistrementID *uuid.UUID      `gorm:"type:uuid"`
+	Details          json.RawMessage `gorm:"type:jsonb"`
+	IP               string          `gorm:"size:45"`
+	AgenceCode       string          `gorm:"size:20;not null;index"`
+	CreatedAt        time.Time
 }
 
 func (JournalAudit) TableName() string { return "sync.journal_audit" }
 
 // Actions journalisées.
 const (
-	ActionConnexion            = "connexion"
-	ActionDeconnexion          = "deconnexion"
-	ActionCreationCompte       = "creation_compte"
-	ActionValidationCompte     = "validation_compte"
-	ActionDepot                = "depot"
-	ActionRetrait              = "retrait"
-	ActionVirement             = "virement"
-	ActionValidationRetraitDG  = "validation_retrait_dg"
-	ActionDemandeCredit        = "demande_credit"
-	ActionVoteComite           = "vote_comite"
-	ActionValidationCredit     = "validation_credit"
-	ActionValidationCollecte   = "validation_collecte"
-	ActionCreationPersonnel    = "creation_personnel"
-	ActionModificationConfig   = "modification_config"
+	ActionConnexion           = "connexion"
+	ActionDeconnexion         = "deconnexion"
+	ActionCreationCompte      = "creation_compte"
+	ActionValidationCompte    = "validation_compte"
+	ActionDepot               = "depot"
+	ActionRetrait             = "retrait"
+	ActionVirement            = "virement"
+	ActionValidationRetraitDG = "validation_retrait_dg"
+	ActionDemandeCredit       = "demande_credit"
+	ActionVoteComite          = "vote_comite"
+	ActionValidationCredit    = "validation_credit"
+	ActionValidationCollecte  = "validation_collecte"
+	ActionCreationPersonnel      = "creation_personnel"
+	ActionModificationPersonnel  = "modification_personnel"
+	ActionSuppressionPersonnel   = "suppression_personnel"
+	ActionBlocagePersonnel       = "blocage_personnel"
+	ActionModificationConfig     = "modification_config"
 )
 
 // Entree décrit une action à journaliser.

@@ -12,7 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 // ─── Limitation de débit ─────────────────────────────────────────────────────
@@ -20,7 +20,7 @@ import (
 // seau applique l'algorithme du seau à jetons : une réserve qui se remplit à
 // débit constant. Une rafale courte passe, un martèlement continu est freiné.
 type seau struct {
-	jetons     float64
+	jetons       float64
 	dernierAjout time.Time
 }
 
@@ -94,7 +94,7 @@ func (l *Limiteur) nettoyer() {
 func (l *Limiteur) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !l.autoriser(c.ClientIP()) {
-			reponse.Erreur(c, http.StatusTooManyRequests,
+			response.Erreur(c, http.StatusTooManyRequests,
 				"Trop de requêtes. Patientez quelques instants.", "TROP_DE_REQUETES")
 			c.Abort()
 			return
@@ -112,7 +112,7 @@ func (l *Limiteur) MiddlewareParUtilisateur(cleDe func(*gin.Context) string) gin
 			cle = c.ClientIP()
 		}
 		if !l.autoriser(cle) {
-			reponse.Erreur(c, http.StatusTooManyRequests,
+			response.Erreur(c, http.StatusTooManyRequests,
 				"Trop de requêtes. Patientez quelques instants.", "TROP_DE_REQUETES")
 			c.Abort()
 			return
@@ -160,7 +160,7 @@ func EnTetes() gin.HandlerFunc {
 func TailleMaxCorps(octets int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.ContentLength > octets {
-			reponse.Erreur(c, http.StatusRequestEntityTooLarge,
+			response.Erreur(c, http.StatusRequestEntityTooLarge,
 				"La requête est trop volumineuse.", "REQUETE_TROP_GROSSE")
 			c.Abort()
 			return
@@ -184,7 +184,7 @@ func Reprise() gin.HandlerFunc {
 					c.Request.Method, c.Request.URL.Path, r, debug.Stack())
 
 				if !c.Writer.Written() {
-					reponse.Erreur(c, http.StatusInternalServerError,
+					response.Erreur(c, http.StatusInternalServerError,
 						"Une erreur est survenue. Réessayez ou contactez le support.",
 						"ERREUR_INTERNE")
 				}

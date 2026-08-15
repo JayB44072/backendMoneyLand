@@ -17,13 +17,13 @@ import (
 // entre le handler et le réseau.
 type capteurReponse struct {
 	gin.ResponseWriter
-	corps []byte
-	code  int
+	body []byte
+	code int
 }
 
 func (c *capteurReponse) Write(donnees []byte) (int, error) {
 	// Un handler peut écrire en plusieurs fois : on accumule.
-	c.corps = append(c.corps, donnees...)
+	c.body = append(c.body, donnees...)
 	if c.code == 0 {
 		c.code = http.StatusOK
 	}
@@ -47,12 +47,12 @@ func lireCorps(c *gin.Context) []byte {
 	if c.Request.Body == nil {
 		return nil
 	}
-	corps, err := io.ReadAll(c.Request.Body)
+	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		return nil
 	}
-	c.Request.Body = io.NopCloser(bytes.NewReader(corps))
-	return corps
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	return body
 }
 
 // empreinteDe résume le corps de la requête.
@@ -61,7 +61,7 @@ func lireCorps(c *gin.Context) []byte {
 // un dépôt de 5 000 puis un de 50 000 avec la même clé. On stocke l'empreinte
 // plutôt que le corps : le corps contient des données personnelles et n'a
 // aucune raison d'être conservé.
-func empreinteDe(corps []byte) string {
-	somme := sha256.Sum256(corps)
+func empreinteDe(body []byte) string {
+	somme := sha256.Sum256(body)
 	return hex.EncodeToString(somme[:])
 }

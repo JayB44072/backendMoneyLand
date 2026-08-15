@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,14 +15,15 @@ import (
 
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
+	"github.com/moneyland/mymofi/shared/notification"
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 const (
-	coutBcrypt         = 12
-	maxTentatives      = 5
-	dureeBlocage       = 15 * time.Minute
+	coutBcrypt          = 12
+	maxTentatives       = 5
+	dureeBlocage        = 15 * time.Minute
 	messageIdentifiants = "Identifiant ou mot de passe incorrect"
 	messagePinIncorrect = "Code PIN incorrect"
 )
@@ -61,7 +64,7 @@ type requeteConnexionPersonnel struct {
 func (s *Serveur) connexionPersonnel(c *gin.Context) {
 	var req requeteConnexionPersonnel
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c,
+		response.Invalide(c,
 			"Renseignez votre numéro de téléphone ou votre email, et votre mot de passe",
 			"CHAMPS_MANQUANTS")
 		return
@@ -83,34 +86,34 @@ func (s *Serveur) connexionPersonnel(c *gin.Context) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// Même message que pour un mot de passe faux : ne pas révéler quels
 		// numéros ou adresses existent en base.
-		reponse.Erreur(c, 401, messageIdentifiants, "IDENTIFIANTS_INVALIDES")
+		response.Erreur(c, 401, messageIdentifiants, "IDENTIFIANTS_INVALIDES")
 		return
 	}
 	if err != nil {
-		reponse.Interne(c, err, "connexionPersonnel/lookup")
+		response.Interne(c, err, "connexionPersonnel/lookup")
 		return
 	}
 
 	if !u.Actif {
-		reponse.Erreur(c, 403, "Votre compte a été désactivé. Contactez la Direction Générale.", "COMPTE_DESACTIVE")
+		response.Erreur(c, 403, "Votre compte a été désactivé. Contactez la Direction Générale.", "COMPTE_DESACTIVE")
 		return
 	}
 
 	if u.EstBloque() {
 		minutes := int(time.Until(*u.BloqueJusqua).Minutes()) + 1
-		reponse.Erreur(c, 429,
+		response.Erreur(c, 429,
 			"Trop de tentatives échouées. Réessayez dans "+pluriel(minutes, "minute")+".", "COMPTE_BLOQUE")
 		return
 	}
 
 	if u.MotDePasse == nil || bcrypt.CompareHashAndPassword([]byte(*u.MotDePasse), []byte(req.MotDePasse)) != nil {
 		s.enregistrerEchec(&u)
-		reponse.Erreur(c, 401, messageIdentifiants, "IDENTIFIANTS_INVALIDES")
+		response.Erreur(c, 401, messageIdentifiants, "IDENTIFIANTS_INVALIDES")
 		return
 	}
 
 	if u.Role == nil {
-		reponse.Erreur(c, 403, "Aucun rôle ne vous a été attribué. Contactez la Direction Générale.", "ROLE_MANQUANT")
+		response.Erreur(c, 403, "Aucun rôle ne vous a été attribué. Contactez la Direction Générale.", "ROLE_MANQUANT")
 		return
 	}
 
@@ -123,7 +126,7 @@ func (s *Serveur) connexionPersonnel(c *gin.Context) {
 		if agence, ok := organisation.AgenceParCode(u.AgenceCode); ok {
 			nom = agence.Nom
 		}
-		reponse.Erreur(c, 403,
+		response.Erreur(c, 403,
 			"Vous n'êtes pas rattaché à cette agence. Votre agence est : "+nom+".",
 			"AGENCE_NON_AUTORISEE")
 		return
@@ -140,7 +143,7 @@ type requeteInscriptionClient struct {
 	Telephone string `json:"telephone" binding:"required"`
 	// Facultatif : un client sans adresse email peut s'inscrire.
 	Email      string `json:"email" binding:"omitempty,email"`
-	CodePin    string `json:"codePin" binding:"required,len=6,numeric"`
+	CodePin    string `json:"codePin" binding:"required,len=4,numeric"`
 	AgenceCode string `json:"agenceCode" binding:"required"`
 }
 
@@ -150,39 +153,39 @@ type requeteInscriptionClient struct {
 func (s *Serveur) inscriptionClient(c *gin.Context) {
 	var req requeteInscriptionClient
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c,
-			"Vérifiez vos informations : le code PIN doit contenir 6 chiffres et l'email, s'il est renseigné, doit être valide",
+		response.Invalide(c,
+			"Vérifiez vos informations : le code PIN doit contenir 4 chiffres et l'email, s'il est renseigné, doit être valide",
 			"CHAMPS_INVALIDES")
 		return
 	}
 
 	if !organisation.CodeAgenceValide(req.AgenceCode) {
-		reponse.Invalide(c, "Sélectionnez votre agence MoneyLand", "AGENCE_INVALIDE")
+		response.Invalide(c, "Sélectionnez votre agence MoneyLand", "AGENCE_INVALIDE")
 		return
 	}
 
 	tel := normaliserTelephone(req.Telephone)
 	if len(tel) < 9 {
-		reponse.Invalide(c, "Le numéro de téléphone est invalide", "TELEPHONE_INVALIDE")
+		response.Invalide(c, "Le numéro de téléphone est invalide", "TELEPHONE_INVALIDE")
 		return
 	}
 
 	var existant Utilisateur
 	err := s.db.Where("telephone = ?", tel).First(&existant).Error
 	if err == nil {
-		reponse.Erreur(c, 409,
+		response.Erreur(c, 409,
 			"Un compte existe déjà avec ce numéro. Connectez-vous ou utilisez « PIN oublié ».",
 			"TELEPHONE_DEJA_UTILISE")
 		return
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		reponse.Interne(c, err, "inscriptionClient/lookup")
+		response.Interne(c, err, "inscriptionClient/lookup")
 		return
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.CodePin), coutBcrypt)
 	if err != nil {
-		reponse.Interne(c, err, "inscriptionClient/bcrypt")
+		response.Interne(c, err, "inscriptionClient/bcrypt")
 		return
 	}
 	pin := string(hash)
@@ -201,24 +204,34 @@ func (s *Serveur) inscriptionClient(c *gin.Context) {
 	}
 
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		racine, err := prochainerRacine(tx)
+		if err != nil {
+			return err
+		}
+		u.Racine = racine
+		numeroSocietaire, err := prochainNumeroSocietaire(tx, req.AgenceCode)
+		if err != nil {
+			return err
+		}
+		u.NumeroSocietaire = &numeroSocietaire
 		if err := tx.Create(&u).Error; err != nil {
 			return err
 		}
 		audit.Journaliser(tx, audit.Entree{
-			UtilisateurID: u.ID,
-			Action:        "inscription_client",
-			SchemaCible:   "auth",
-			TableCible:    "utilisateurs",
+			UtilisateurID:    u.ID,
+			Action:           "inscription_client",
+			SchemaCible:      "auth",
+			TableCible:       "utilisateurs",
 			EnregistrementID: &u.ID,
-			Details:       map[string]any{"telephone": tel, "agence": req.AgenceCode},
-			IP:            c.ClientIP(),
-			AgenceCode:    req.AgenceCode,
+			Details:          map[string]any{"telephone": tel, "agence": req.AgenceCode},
+			IP:               c.ClientIP(),
+			AgenceCode:       req.AgenceCode,
 		})
 		return audit.AFileDattente(tx, req.AgenceCode, "auth", "utilisateurs",
 			audit.OpInsert, u.ID, versPublic(u))
 	})
 	if err != nil {
-		reponse.Interne(c, err, "inscriptionClient/create")
+		response.Interne(c, err, "inscriptionClient/create")
 		return
 	}
 
@@ -236,7 +249,7 @@ type requeteConnexionClient struct {
 func (s *Serveur) connexionClient(c *gin.Context) {
 	var req requeteConnexionClient
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Renseignez votre numéro de téléphone et votre code PIN", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Renseignez votre numéro de téléphone et votre code PIN", "CHAMPS_MANQUANTS")
 		return
 	}
 
@@ -245,29 +258,29 @@ func (s *Serveur) connexionClient(c *gin.Context) {
 	var u Utilisateur
 	err := s.db.Where("telephone = ? AND type_acteur = ?", tel, ActeurClient).First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		reponse.Erreur(c, 401, "Aucun compte trouvé pour ce numéro", "IDENTIFIANTS_INVALIDES")
+		response.Erreur(c, 401, "Aucun compte trouvé pour ce numéro", "IDENTIFIANTS_INVALIDES")
 		return
 	}
 	if err != nil {
-		reponse.Interne(c, err, "connexionClient/lookup")
+		response.Interne(c, err, "connexionClient/lookup")
 		return
 	}
 
 	if !u.Actif {
-		reponse.Erreur(c, 403, "Votre compte a été suspendu. Rapprochez-vous de votre agence.", "COMPTE_DESACTIVE")
+		response.Erreur(c, 403, "Votre compte a été suspendu. Rapprochez-vous de votre agence.", "COMPTE_DESACTIVE")
 		return
 	}
 
 	if u.EstBloque() {
 		minutes := int(time.Until(*u.BloqueJusqua).Minutes()) + 1
-		reponse.Erreur(c, 429,
+		response.Erreur(c, 429,
 			"Trop de tentatives échouées. Réessayez dans "+pluriel(minutes, "minute")+".", "COMPTE_BLOQUE")
 		return
 	}
 
 	if u.CodePin == nil || bcrypt.CompareHashAndPassword([]byte(*u.CodePin), []byte(req.CodePin)) != nil {
 		s.enregistrerEchec(&u)
-		reponse.Erreur(c, 401, messagePinIncorrect, "IDENTIFIANTS_INVALIDES")
+		response.Erreur(c, 401, messagePinIncorrect, "IDENTIFIANTS_INVALIDES")
 		return
 	}
 
@@ -278,9 +291,18 @@ func (s *Serveur) connexionClient(c *gin.Context) {
 func (s *Serveur) finaliserConnexion(c *gin.Context, u Utilisateur, role organisation.Role) {
 	token, expire, err := jwtauth.Generer(u.ID, role, u.AgenceCode)
 	if err != nil {
-		reponse.Interne(c, err, "finaliserConnexion/jwt")
+		response.Interne(c, err, "finaliserConnexion/jwt")
 		return
 	}
+
+	// Le jeton d'accès ne vit que trente minutes ; celui-ci porte la session
+	// de la journée et sera échangé contre un nouveau à chaque rafraîchissement.
+	clairRafraichissement, empreinteRafraichissement, err := genererJetonRafraichissement()
+	if err != nil {
+		response.Interne(c, err, "finaliserConnexion/refresh")
+		return
+	}
+	expireRafraichissement := time.Now().Add(jwtauth.DureeRafraichissement)
 
 	maintenant := time.Now()
 	err = s.db.Transaction(func(tx *gorm.DB) error {
@@ -293,11 +315,13 @@ func (s *Serveur) finaliserConnexion(c *gin.Context, u Utilisateur, role organis
 		}
 
 		if err := tx.Create(&Session{
-			UtilisateurID: u.ID,
-			TokenJWT:      token,
-			Appareil:      c.GetHeader("User-Agent"),
-			IP:            c.ClientIP(),
-			ExpireLe:      expire,
+			UtilisateurID:            u.ID,
+			TokenJWT:                 token,
+			JetonRafraichissement:    &empreinteRafraichissement,
+			RafraichissementExpireLe: &expireRafraichissement,
+			Appareil:                 c.GetHeader("User-Agent"),
+			IP:                       c.ClientIP(),
+			ExpireLe:                 expire,
 		}).Error; err != nil {
 			return err
 		}
@@ -314,15 +338,20 @@ func (s *Serveur) finaliserConnexion(c *gin.Context, u Utilisateur, role organis
 		return nil
 	})
 	if err != nil {
-		reponse.Interne(c, err, "finaliserConnexion/session")
+		response.Interne(c, err, "finaliserConnexion/session")
 		return
 	}
 
 	u.Role = &role
-	reponse.OK(c, ReponseConnexion{
-		Token:       token,
-		Utilisateur: versPublic(u),
-		ExpireLe:    expire.Format(time.RFC3339),
+	public := versPublic(u)
+	if u.TypeActeur == ActeurClient {
+		s.enrichirQualite(&public)
+	}
+	response.OK(c, ReponseConnexion{
+		Token:                 token,
+		JetonRafraichissement: clairRafraichissement,
+		Utilisateur:           public,
+		ExpireLe:              expire.Format(time.RFC3339),
 	})
 }
 
@@ -367,7 +396,7 @@ func itoa(n int) string {
 func (s *Serveur) deconnexion(c *gin.Context) {
 	claims := jwtauth.ClaimsDe(c)
 	if claims == nil {
-		reponse.Erreur(c, 401, "Authentification requise", "NON_AUTHENTIFIE")
+		response.Erreur(c, 401, "Authentification requise", "NON_AUTHENTIFIE")
 		return
 	}
 
@@ -389,11 +418,11 @@ func (s *Serveur) deconnexion(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		reponse.Interne(c, err, "deconnexion")
+		response.Interne(c, err, "deconnexion")
 		return
 	}
 
-	reponse.OK(c, gin.H{"message": "Déconnexion réussie"})
+	response.OK(c, gin.H{"message": "Déconnexion réussie"})
 }
 
 // ─── Profil de l'utilisateur connecté ───────────────────────────────────────
@@ -403,10 +432,15 @@ func (s *Serveur) moi(c *gin.Context) {
 
 	var u Utilisateur
 	if err := s.db.First(&u, "id = ?", claims.UtilisateurID).Error; err != nil {
-		reponse.Introuvable(c, "Utilisateur introuvable")
+		response.Introuvable(c, "Utilisateur introuvable")
 		return
 	}
-	reponse.OK(c, versPublic(u))
+
+	public := versPublic(u)
+	if u.TypeActeur == ActeurClient {
+		s.enrichirQualite(&public)
+	}
+	response.OK(c, public)
 }
 
 // ─── Gestion du personnel (Direction Générale et chefs d'agence) ────────────
@@ -425,35 +459,35 @@ func (s *Serveur) creerPersonnel(c *gin.Context) {
 
 	var req requeteCreationPersonnel
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Tous les champs obligatoires doivent être renseignés", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Tous les champs obligatoires doivent être renseignés", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	if !organisation.RoleValide(req.Role) || organisation.Role(req.Role) == organisation.RoleClient {
-		reponse.Invalide(c, "Le rôle indiqué n'existe pas", "ROLE_INVALIDE")
+		response.Invalide(c, "Le rôle indiqué n'existe pas", "ROLE_INVALIDE")
 		return
 	}
 	if !organisation.CodeAgenceValide(req.AgenceCode) {
-		reponse.Invalide(c, "L'agence indiquée n'existe pas dans le réseau", "AGENCE_INVALIDE")
+		response.Invalide(c, "L'agence indiquée n'existe pas dans le réseau", "AGENCE_INVALIDE")
 		return
 	}
 
 	// Un chef d'agence ne recrute que pour sa propre agence.
 	if claims.Role != organisation.RoleDirectionGenerale && req.AgenceCode != claims.AgenceCode {
-		reponse.Erreur(c, 403, "Vous ne pouvez créer du personnel que pour votre agence", "AGENCE_NON_AUTORISEE")
+		response.Erreur(c, 403, "Vous ne pouvez créer du personnel que pour votre agence", "AGENCE_NON_AUTORISEE")
 		return
 	}
 
 	tel := normaliserTelephone(req.Telephone)
 	if len(tel) < 9 {
-		reponse.Invalide(c, "Le numéro de téléphone est invalide", "TELEPHONE_INVALIDE")
+		response.Invalide(c, "Le numéro de téléphone est invalide", "TELEPHONE_INVALIDE")
 		return
 	}
 
 	var existant int64
 	s.db.Model(&Utilisateur{}).Where("telephone = ?", tel).Count(&existant)
 	if existant > 0 {
-		reponse.Invalide(c, "Ce numéro de téléphone est déjà enregistré", "TELEPHONE_EXISTANT")
+		response.Invalide(c, "Ce numéro de téléphone est déjà enregistré", "TELEPHONE_EXISTANT")
 		return
 	}
 
@@ -461,7 +495,7 @@ func (s *Serveur) creerPersonnel(c *gin.Context) {
 	motDePasseTemp := genererMotDePasseTemporaire()
 	hash, err := bcrypt.GenerateFromPassword([]byte(motDePasseTemp), coutBcrypt)
 	if err != nil {
-		reponse.Interne(c, err, "creerPersonnel/bcrypt")
+		response.Interne(c, err, "creerPersonnel/bcrypt")
 		return
 	}
 
@@ -485,6 +519,11 @@ func (s *Serveur) creerPersonnel(c *gin.Context) {
 	}
 
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		racine, err := prochainerRacine(tx)
+		if err != nil {
+			return err
+		}
+		u.Racine = racine
 		if err := tx.Create(&u).Error; err != nil {
 			return err
 		}
@@ -501,12 +540,12 @@ func (s *Serveur) creerPersonnel(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		reponse.Interne(c, err, "creerPersonnel/create")
+		response.Interne(c, err, "creerPersonnel/create")
 		return
 	}
 
 	// TODO: envoyer le mot de passe temporaire par SMS via le service Notifications.
-	reponse.Cree(c, gin.H{
+	response.Cree(c, gin.H{
 		"utilisateur":          versPublic(u),
 		"motDePasseTemporaire": motDePasseTemp,
 	})
@@ -526,7 +565,7 @@ func (s *Serveur) listerPersonnel(c *gin.Context) {
 
 	var utilisateurs []Utilisateur
 	if err := q.Order("nom, prenom").Find(&utilisateurs).Error; err != nil {
-		reponse.Interne(c, err, "listerPersonnel")
+		response.Interne(c, err, "listerPersonnel")
 		return
 	}
 
@@ -534,7 +573,7 @@ func (s *Serveur) listerPersonnel(c *gin.Context) {
 	for _, u := range utilisateurs {
 		sortie = append(sortie, versPublic(u))
 	}
-	reponse.OK(c, sortie)
+	response.OK(c, sortie)
 }
 
 type requeteStatutPersonnel struct {
@@ -546,29 +585,29 @@ func (s *Serveur) modifierStatutPersonnel(c *gin.Context) {
 
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var req requeteStatutPersonnel
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le statut est requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Le statut est requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	if id == claims.UtilisateurID {
-		reponse.Invalide(c, "Vous ne pouvez pas désactiver votre propre compte", "AUTO_DESACTIVATION")
+		response.Invalide(c, "Vous ne pouvez pas désactiver votre propre compte", "AUTO_DESACTIVATION")
 		return
 	}
 
 	var u Utilisateur
 	if err := s.db.First(&u, "id = ? AND type_acteur = ?", id, ActeurPersonnel).Error; err != nil {
-		reponse.Introuvable(c, "Membre du personnel introuvable")
+		response.Introuvable(c, "Membre du personnel introuvable")
 		return
 	}
 
 	if claims.Role != organisation.RoleDirectionGenerale && u.AgenceCode != claims.AgenceCode {
-		reponse.Erreur(c, 403, "Ce membre n'appartient pas à votre agence", "AGENCE_NON_AUTORISEE")
+		response.Erreur(c, 403, "Ce membre n'appartient pas à votre agence", "AGENCE_NON_AUTORISEE")
 		return
 	}
 
@@ -587,12 +626,515 @@ func (s *Serveur) modifierStatutPersonnel(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		reponse.Interne(c, err, "modifierStatutPersonnel")
+		response.Interne(c, err, "modifierStatutPersonnel")
 		return
 	}
 
 	u.Actif = *req.Actif
-	reponse.OK(c, versPublic(u))
+	response.OK(c, versPublic(u))
+}
+
+// ─── Modifier un membre du personnel ────────────────────────────────────────
+
+type requeteModificationPersonnel struct {
+	Prenom     *string `json:"prenom"`
+	Nom        *string `json:"nom"`
+	Telephone  *string `json:"telephone"`
+	Email      *string `json:"email"`
+	Role       *string `json:"role"`
+	AgenceCode *string `json:"agenceCode"`
+	Notifier   *bool   `json:"notifier"`
+}
+
+func (s *Serveur) modifierPersonnel(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		return
+	}
+
+	var req requeteModificationPersonnel
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Invalide(c, "Données invalides", "CHAMPS_INVALIDES")
+		return
+	}
+
+	var u Utilisateur
+	if err := s.db.First(&u, "id = ? AND type_acteur = ?", id, ActeurPersonnel).Error; err != nil {
+		response.Introuvable(c, "Membre du personnel introuvable")
+		return
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale && u.AgenceCode != claims.AgenceCode {
+		response.Erreur(c, 403, "Ce membre n'appartient pas à votre agence", "AGENCE_NON_AUTORISEE")
+		return
+	}
+
+	modifications := map[string]any{}
+
+	if req.Prenom != nil && *req.Prenom != "" {
+		u.Prenom = *req.Prenom
+		modifications["prenom"] = *req.Prenom
+	}
+	if req.Nom != nil && *req.Nom != "" {
+		u.Nom = *req.Nom
+		modifications["nom"] = *req.Nom
+	}
+	if req.Telephone != nil {
+		tel := normaliserTelephone(*req.Telephone)
+		if len(tel) < 9 {
+			response.Invalide(c, "Le numéro de téléphone est invalide", "TELEPHONE_INVALIDE")
+			return
+		}
+		var existant int64
+		s.db.Model(&Utilisateur{}).Where("telephone = ? AND id != ?", tel, id).Count(&existant)
+		if existant > 0 {
+			response.Invalide(c, "Ce numéro de téléphone est déjà utilisé", "TELEPHONE_EXISTANT")
+			return
+		}
+		u.Telephone = tel
+		modifications["telephone"] = tel
+	}
+	if req.Email != nil {
+		if *req.Email == "" {
+			u.Email = nil
+		} else {
+			u.Email = req.Email
+		}
+		modifications["email"] = *req.Email
+	}
+	if req.Role != nil {
+		if !organisation.RoleValide(*req.Role) || organisation.Role(*req.Role) == organisation.RoleClient {
+			response.Invalide(c, "Le rôle indiqué n'existe pas", "ROLE_INVALIDE")
+			return
+		}
+		if claims.Role != organisation.RoleDirectionGenerale {
+			response.Erreur(c, 403, "Seule la Direction Générale peut changer un rôle", "NON_AUTORISE")
+			return
+		}
+		role := organisation.Role(*req.Role)
+		u.Role = &role
+		modifications["role"] = *req.Role
+	}
+	if req.AgenceCode != nil {
+		if !organisation.CodeAgenceValide(*req.AgenceCode) {
+			response.Invalide(c, "L'agence indiquée n'existe pas", "AGENCE_INVALIDE")
+			return
+		}
+		if claims.Role != organisation.RoleDirectionGenerale {
+			response.Erreur(c, 403, "Seule la Direction Générale peut transférer un agent", "NON_AUTORISE")
+			return
+		}
+		modifications["ancienneAgence"] = u.AgenceCode
+		u.AgenceCode = *req.AgenceCode
+		modifications["agenceCode"] = *req.AgenceCode
+	}
+
+	if len(modifications) == 0 {
+		response.OK(c, versPublic(u))
+		return
+	}
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&u).Error; err != nil {
+			return err
+		}
+		audit.Journaliser(tx, audit.Entree{
+			UtilisateurID:    claims.UtilisateurID,
+			Action:           audit.ActionModificationPersonnel,
+			SchemaCible:      "auth",
+			TableCible:       "utilisateurs",
+			EnregistrementID: &u.ID,
+			Details:          modifications,
+			IP:               c.ClientIP(),
+			AgenceCode:       claims.AgenceCode,
+		})
+		return nil
+	})
+	if err != nil {
+		response.Interne(c, err, "modifierPersonnel")
+		return
+	}
+
+	auteur := s.nomUtilisateur(claims.UtilisateurID)
+	notifier := req.Notifier == nil || *req.Notifier
+	if notifier {
+		notification.Envoyer(notification.Notification{
+			UtilisateurID: u.ID,
+			Titre:         "Profil modifié",
+			Message:       "Votre profil a été mis à jour par " + auteur + ".",
+			Type:          notification.TypeInformation,
+		})
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale {
+		s.notifierDG(claims, "Modification de personnel",
+			auteur+" a modifié le profil de "+u.NomComplet()+".")
+	}
+
+	response.OK(c, versPublic(u))
+}
+
+// ─── Supprimer un membre du personnel ───────────────────────────────────────
+
+type requeteSuppressionPersonnel struct {
+	Motif    string `json:"motif" binding:"required,min=5"`
+	Notifier *bool  `json:"notifier"`
+}
+
+func (s *Serveur) supprimerPersonnel(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		return
+	}
+
+	var req requeteSuppressionPersonnel
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Invalide(c, "Un motif de suppression est obligatoire (5 caractères minimum)", "MOTIF_REQUIS")
+		return
+	}
+
+	if id == claims.UtilisateurID {
+		response.Invalide(c, "Vous ne pouvez pas supprimer votre propre compte", "AUTO_SUPPRESSION")
+		return
+	}
+
+	var u Utilisateur
+	if err := s.db.First(&u, "id = ? AND type_acteur = ?", id, ActeurPersonnel).Error; err != nil {
+		response.Introuvable(c, "Membre du personnel introuvable")
+		return
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale && u.AgenceCode != claims.AgenceCode {
+		response.Erreur(c, 403, "Ce membre n'appartient pas à votre agence", "AGENCE_NON_AUTORISEE")
+		return
+	}
+
+	nomComplet := u.NomComplet()
+	userID := u.ID
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Session{}).
+			Where("utilisateur_id = ? AND revoquee = false", id).
+			Update("revoquee", true).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("utilisateur_id = ?", id).Delete(&TokenReinitialisation{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&u).Error; err != nil {
+			return err
+		}
+		audit.Journaliser(tx, audit.Entree{
+			UtilisateurID:    claims.UtilisateurID,
+			Action:           audit.ActionSuppressionPersonnel,
+			SchemaCible:      "auth",
+			TableCible:       "utilisateurs",
+			EnregistrementID: &userID,
+			Details:          map[string]any{"motif": req.Motif, "nom": nomComplet},
+			IP:               c.ClientIP(),
+			AgenceCode:       claims.AgenceCode,
+		})
+		return nil
+	})
+	if err != nil {
+		response.Interne(c, err, "supprimerPersonnel")
+		return
+	}
+
+	auteur := s.nomUtilisateur(claims.UtilisateurID)
+	notifier := req.Notifier == nil || *req.Notifier
+	if notifier {
+		notification.Envoyer(notification.Notification{
+			UtilisateurID: userID,
+			Titre:         "Compte supprimé",
+			Message:       "Votre compte a été supprimé par " + auteur + ". Motif : " + req.Motif,
+			Type:          notification.TypeSecurite,
+		})
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale {
+		s.notifierDG(claims, "Suppression de personnel",
+			auteur+" a supprimé le compte de "+nomComplet+". Motif : "+req.Motif)
+	}
+
+	response.OK(c, gin.H{"message": "Membre supprimé"})
+}
+
+// ─── Bloquer un membre du personnel pour une période ────────────────────────
+
+type requeteBlocagePersonnel struct {
+	Motif       string `json:"motif" binding:"required,min=5"`
+	DureeHeures int    `json:"dureeHeures" binding:"required,min=1"`
+	Notifier    *bool  `json:"notifier"`
+}
+
+func (s *Serveur) bloquerPersonnel(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		return
+	}
+
+	var req requeteBlocagePersonnel
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Invalide(c, "Motif et durée de blocage requis", "CHAMPS_MANQUANTS")
+		return
+	}
+
+	if id == claims.UtilisateurID {
+		response.Invalide(c, "Vous ne pouvez pas bloquer votre propre compte", "AUTO_BLOCAGE")
+		return
+	}
+
+	var u Utilisateur
+	if err := s.db.First(&u, "id = ? AND type_acteur = ?", id, ActeurPersonnel).Error; err != nil {
+		response.Introuvable(c, "Membre du personnel introuvable")
+		return
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale && u.AgenceCode != claims.AgenceCode {
+		response.Erreur(c, 403, "Ce membre n'appartient pas à votre agence", "AGENCE_NON_AUTORISEE")
+		return
+	}
+
+	finBlocage := time.Now().Add(time.Duration(req.DureeHeures) * time.Hour)
+	u.BloqueJusqua = &finBlocage
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Utilisateur{}).Where("id = ?", id).
+			Update("bloque_jusqua", finBlocage).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&Session{}).
+			Where("utilisateur_id = ? AND revoquee = false", id).
+			Update("revoquee", true).Error; err != nil {
+			return err
+		}
+		audit.Journaliser(tx, audit.Entree{
+			UtilisateurID:    claims.UtilisateurID,
+			Action:           audit.ActionBlocagePersonnel,
+			SchemaCible:      "auth",
+			TableCible:       "utilisateurs",
+			EnregistrementID: &u.ID,
+			Details:          map[string]any{"motif": req.Motif, "dureeHeures": req.DureeHeures, "finBlocage": finBlocage},
+			IP:               c.ClientIP(),
+			AgenceCode:       claims.AgenceCode,
+		})
+		return nil
+	})
+	if err != nil {
+		response.Interne(c, err, "bloquerPersonnel")
+		return
+	}
+
+	auteur := s.nomUtilisateur(claims.UtilisateurID)
+	duree := fmt.Sprintf("%d", req.DureeHeures)
+	notifier := req.Notifier == nil || *req.Notifier
+	if notifier {
+		notification.Envoyer(notification.Notification{
+			UtilisateurID: u.ID,
+			Titre:         "Compte temporairement bloqué",
+			Message:       "Votre compte a été bloqué par " + auteur + " pour " + duree + " heure(s). Motif : " + req.Motif,
+			Type:          notification.TypeSecurite,
+		})
+	}
+
+	if claims.Role != organisation.RoleDirectionGenerale {
+		s.notifierDG(claims, "Blocage de personnel",
+			auteur+" a bloqué "+u.NomComplet()+" pour "+duree+" heure(s). Motif : "+req.Motif)
+	}
+
+	response.OK(c, versPublic(u))
+}
+
+// listeIDsChefAgenceInterne est un endpoint service-à-service (pas de JWT).
+// Il retourne les IDs des chefs d'agence et représentants pour une agence donnée.
+// Protégé par X-Interne-Secret uniquement.
+// listeIDsChefAgenceInterne retourne les IDs des chefs d'agence d'une agence,
+// ou les IDs DG si role=direction_generale est passé (agenceCode ignoré dans ce cas).
+func (s *Serveur) listeIDsChefAgenceInterne(c *gin.Context) {
+	if c.GetHeader("X-Interne-Secret") != secretInterne() {
+		c.JSON(403, gin.H{"erreur": "accès refusé"})
+		return
+	}
+
+	role := c.Query("role")
+	agenceCode := c.Query("agenceCode")
+
+	var ids []uuid.UUID
+	q := s.db.Model(&Utilisateur{}).Where("type_acteur = ? AND actif = true", ActeurPersonnel)
+
+	switch {
+	case role == string(organisation.RoleDirectionGenerale):
+		q = q.Where("role = ?", organisation.RoleDirectionGenerale)
+
+	case role != "":
+		// Rôles explicites, séparés par des virgules. C'est ce qui permet de
+		// prévenir les guichetières d'une agence quand un dossier arrive,
+		// et pas seulement les chefs.
+		if agenceCode == "" {
+			c.JSON(400, gin.H{"erreur": "agenceCode requis"})
+			return
+		}
+		roles := strings.Split(role, ",")
+		valides := make([]string, 0, len(roles))
+		for _, r := range roles {
+			r = strings.TrimSpace(r)
+			// Un rôle inconnu est ignoré plutôt que passé à la requête : il ne
+			// correspondrait à personne, mais autant ne pas le laisser entrer.
+			if organisation.RoleValide(r) {
+				valides = append(valides, r)
+			}
+		}
+		if len(valides) == 0 {
+			c.JSON(400, gin.H{"erreur": "aucun rôle valide"})
+			return
+		}
+		q = q.Where("agence_code = ? AND role IN ?", agenceCode, valides)
+
+	default:
+		if agenceCode == "" {
+			c.JSON(400, gin.H{"erreur": "agenceCode requis"})
+			return
+		}
+		q = q.Where("agence_code = ? AND role IN (?, ?)", agenceCode,
+			organisation.RoleDirecteurAgence, organisation.RoleRepresentantDirecteur)
+	}
+
+	q.Pluck("id", &ids)
+	c.JSON(200, gin.H{"ids": ids})
+}
+
+// verifierMotDePasse vérifie le mot de passe de l'utilisateur connecté sans
+// créer de nouvelle session. Utilisé pour les actions sensibles (désactivation
+// d'un client, modification critique…).
+func (s *Serveur) verifierMotDePasse(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	var req struct {
+		MotDePasse string `json:"motDePasse" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Invalide(c, "Mot de passe requis", "MOT_DE_PASSE_REQUIS")
+		return
+	}
+
+	var u Utilisateur
+	if err := s.db.First(&u, "id = ?", claims.UtilisateurID).Error; err != nil {
+		response.Introuvable(c, "Utilisateur introuvable")
+		return
+	}
+
+	if u.MotDePasse == nil || bcrypt.CompareHashAndPassword([]byte(*u.MotDePasse), []byte(req.MotDePasse)) != nil {
+		response.Erreur(c, 401, "Mot de passe incorrect", "MOT_DE_PASSE_INCORRECT")
+		return
+	}
+
+	response.OK(c, gin.H{"valide": true})
+}
+
+// revelerCodePin renvoie le code PIN en clair d'un client à la Direction
+// Générale.
+//
+// Le mot de passe est redemandé à chaque consultation, jamais mis en cache :
+// un poste laissé ouvert ne doit pas suffire à lire les codes des sociétaires.
+// Chaque lecture est journalisée, la consultation étant elle-même un acte
+// sensible qui doit rester traçable.
+func (s *Serveur) revelerCodePin(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		return
+	}
+
+	var req struct {
+		MotDePasse string `json:"motDePasse" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Invalide(c, "Votre mot de passe est requis", "MOT_DE_PASSE_REQUIS")
+		return
+	}
+
+	var demandeur Utilisateur
+	if err := s.db.First(&demandeur, "id = ?", claims.UtilisateurID).Error; err != nil {
+		response.Introuvable(c, "Utilisateur introuvable")
+		return
+	}
+	if demandeur.MotDePasse == nil ||
+		bcrypt.CompareHashAndPassword([]byte(*demandeur.MotDePasse), []byte(req.MotDePasse)) != nil {
+		response.Erreur(c, 401, "Mot de passe incorrect", "MOT_DE_PASSE_INCORRECT")
+		return
+	}
+
+	var client Utilisateur
+	if err := s.db.First(&client, "id = ? AND type_acteur = ?", id, ActeurClient).Error; err != nil {
+		response.Introuvable(c, "Client introuvable")
+		return
+	}
+
+	if client.CodePinClair == nil || *client.CodePinClair == "" {
+		response.Erreur(c, 404,
+			"Le code PIN de ce client n'est pas conservé en clair. Il doit être réinitialisé pour être connu.",
+			"PIN_INDISPONIBLE")
+		return
+	}
+
+	eid := client.ID
+	audit.Journaliser(s.db, audit.Entree{
+		UtilisateurID:    claims.UtilisateurID,
+		Action:           "client.consulter_code_pin",
+		SchemaCible:      "auth",
+		TableCible:       "utilisateurs",
+		EnregistrementID: &eid,
+		Details:          map[string]any{"client": client.NomComplet()},
+		IP:               c.ClientIP(),
+		AgenceCode:       claims.AgenceCode,
+	})
+
+	response.OK(c, gin.H{"codePin": *client.CodePinClair})
+}
+
+func secretInterne() string {
+	if v := os.Getenv("INTERNE_SECRET"); v != "" {
+		return v
+	}
+	return "mymofi-interne-dev"
+}
+
+func (s *Serveur) nomUtilisateur(id uuid.UUID) string {
+	var u Utilisateur
+	if err := s.db.Select("prenom, nom").First(&u, "id = ?", id).Error; err != nil {
+		return "un administrateur"
+	}
+	return u.NomComplet()
+}
+
+// notifierDG envoie une notification à tous les membres de la Direction Générale.
+func (s *Serveur) notifierDG(claims *jwtauth.Claims, titre, message string) {
+	var dgs []Utilisateur
+	s.db.Where("type_acteur = ? AND role = ? AND actif = true", ActeurPersonnel, organisation.RoleDirectionGenerale).
+		Find(&dgs)
+	for _, dg := range dgs {
+		if dg.ID == claims.UtilisateurID {
+			continue
+		}
+		notification.Envoyer(notification.Notification{
+			UtilisateurID: dg.ID,
+			Titre:         titre,
+			Message:       message,
+			Type:          notification.TypeSecurite,
+		})
+	}
 }
 
 // alphabetSansAmbiguite exclut O, 0, I, l et 1.

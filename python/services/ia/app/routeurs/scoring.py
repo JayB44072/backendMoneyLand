@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 import httpx
@@ -14,18 +15,25 @@ from ..database import obtenir_session
 from ..modeles import AlerteFraude, ScoreCreditIa
 from ..schemas import (
     ReponseAnalyseTransaction, ReponseScoreCredit,
-    RequeteAnalyseTransaction, RequeteScoreCredit,
+    RequestAnalyseTransaction, RequestScoreCredit,
 )
+from ..securite import exiger_appel_interne
 from ..utils import niveau_risque
 
-routeur = APIRouter(prefix="/ia", tags=["scoring"])
+logger = logging.getLogger("ia")
+
+routeur = APIRouter(
+    prefix="/ia",
+    tags=["scoring"],
+    dependencies=[Depends(exiger_appel_interne)],
+)
 
 
 # ─── Score de crédit ────────────────────────────────────────────────────────
 
 @routeur.post("/score-credit", response_model=ReponseScoreCredit)
 def calculer_score_credit(
-    requete: RequeteScoreCredit,
+    request: RequestScoreCredit,
     session: Session = Depends(obtenir_session),
 ) -> ReponseScoreCredit:
     """Évalue le risque d'une demande de crédit sur 100 points.
@@ -40,7 +48,7 @@ def calculer_score_credit(
     # 1. Ancienneté du client (15 points)
     ligne = session.execute(
         text("SELECT created_at FROM comptes.clients WHERE id = :id"),
-        {"id": requete.client_id},
+        {"id": request.client_id},
     ).first()
     if not ligne:
         raise HTTPException(status_code=404, detail="Client introuvable")
@@ -62,7 +70,7 @@ def calculer_score_credit(
               AND t.statut = 'confirme'
               AND t.created_at >= :depuis
         """),
-        {"client": requete.client_id, "depuis": depuis},
+        {"client": request.client_id, "depuis": depuis},
     ).first()
 
     nb_depots = depots[0] or 0
@@ -81,7 +89,7 @@ def calculer_score_credit(
             WHERE client_id = :client
             GROUP BY statut
         """),
-        {"client": requete.client_id},
+        {"client": request.client_id},
     ).all()
 
     par_statut = {statut: nombre for statut, nombre in credits}
@@ -115,10 +123,10 @@ def calculer_score_credit(
             FROM comptes.comptes_bancaires
             WHERE client_id = :client AND statut = 'actif'
         """),
-        {"client": requete.client_id},
+        {"client": request.client_id},
     ).scalar() or 0
 
-    mensualite_estimee = requete.montant_demande / requete.duree_mois
+    mensualite_estimee = request.montant_demande / request.duree_mois
     # Le ratio compare l'épargne disponible à une mensualité : au-delà de trois
     # mensualités d'avance, on considère la capacité démontrée.
     ratio = (int(solde) / mensualite_estimee) if mensualite_estimee else 0
@@ -139,8 +147,8 @@ def calculer_score_credit(
     recommandation = recommandations[niveau]
 
     enregistrement = ScoreCreditIa(
-        client_id=requete.client_id,
-        demande_id=requete.demande_id,
+        client_id=request.client_id,
+        demande_id=request.demande_id,
         score=score,
         niveau_risque=niveau,
         facteurs=facteurs,
@@ -151,15 +159,16 @@ def calculer_score_credit(
 
     # Le score est reporté sur la demande pour que le comité le voie dans son
     # écran de vote. Un échec ici ne doit pas perdre le calcul déjà consigné.
-    if requete.demande_id:
+    if request.demande_id:
         try:
             httpx.patch(
-                f"{reglages.url_credits}/interne/demandes/{requete.demande_id}/score-ia",
+                f"{reglages.url_credits}/interne/demandes/{request.demande_id}/score-ia",
                 json={"scoreIa": score, "recommandationIa": recommandation},
+                headers={"X-Interne-Secret": reglages.interne_secret},
                 timeout=10.0,
             )
         except httpx.HTTPError as e:
-            print(f"ia: cannot push score to credits service: {e}")
+            logger.warning("ia: cannot push score to credits service: %s", e)
 
     return ReponseScoreCredit(
         score=score,
@@ -173,7 +182,7 @@ def calculer_score_credit(
 
 @routeur.post("/analyser-transaction", response_model=ReponseAnalyseTransaction)
 def analyser_transaction(
-    requete: RequeteAnalyseTransaction,
+    request: RequestAnalyseTransaction,
     session: Session = Depends(obtenir_session),
 ) -> ReponseAnalyseTransaction:
     """Cherche ce qui sort de l'ordinaire dans une transaction.
@@ -192,7 +201,7 @@ def analyser_transaction(
             WHERE compte_id = :compte AND statut = 'confirme'
               AND created_at >= NOW() - INTERVAL '90 days'
         """),
-        {"compte": requete.compte_id},
+        {"compte": request.compte_id},
     ).first()
 
     moyenne = int(stats[0] or 0)
@@ -200,21 +209,21 @@ def analyser_transaction(
     historique = int(stats[2] or 0)
 
     if historique >= 5 and moyenne > 0:
-        if requete.montant > moyenne * 10:
+        if request.montant > moyenne * 10:
             risque += 0.35
             motifs.append(f"Montant 10 fois supérieur à la moyenne habituelle ({moyenne:,} FCFA)".replace(",", " "))
-        elif requete.montant > moyenne * 5:
+        elif request.montant > moyenne * 5:
             risque += 0.20
             motifs.append("Montant nettement supérieur à la moyenne habituelle")
 
-        if maximum > 0 and requete.montant > maximum * 2:
+        if maximum > 0 and request.montant > maximum * 2:
             risque += 0.15
             motifs.append("Montant supérieur au double du record historique du compte")
 
     # Opération en dehors des heures d'ouverture
-    if requete.heure < 6 or requete.heure >= 22:
+    if request.heure < 6 or request.heure >= 22:
         risque += 0.25
-        motifs.append(f"Opération à {requete.heure}h, hors des heures d'ouverture")
+        motifs.append(f"Opération à {request.heure}h, hors des heures d'ouverture")
 
     # Rafale d'opérations sur un temps court
     recentes = session.execute(
@@ -223,7 +232,7 @@ def analyser_transaction(
             FROM transactions.transactions
             WHERE compte_id = :compte AND created_at >= NOW() - INTERVAL '1 hour'
         """),
-        {"compte": requete.compte_id},
+        {"compte": request.compte_id},
     ).scalar() or 0
 
     if recentes >= 5:
@@ -231,17 +240,17 @@ def analyser_transaction(
         motifs.append(f"{recentes} opérations sur ce compte dans la dernière heure")
 
     # Retrait depuis une agence inhabituelle
-    if requete.type_operation in ("retrait", "retrait_mobile_money"):
+    if request.type_operation in ("retrait", "retrait_mobile_money"):
         agences = session.execute(
             text("""
                 SELECT DISTINCT agence_code
                 FROM transactions.transactions
                 WHERE compte_id = :compte AND created_at >= NOW() - INTERVAL '180 days'
             """),
-            {"compte": requete.compte_id},
+            {"compte": request.compte_id},
         ).scalars().all()
 
-        if agences and requete.agence_code not in agences:
+        if agences and request.agence_code not in agences:
             risque += 0.20
             motifs.append("Retrait depuis une agence jamais utilisée par ce client")
 
@@ -250,12 +259,12 @@ def analyser_transaction(
 
     if suspecte:
         session.add(AlerteFraude(
-            transaction_id=requete.transaction_id,
-            utilisateur_id=requete.utilisateur_id,
+            transaction_id=request.transaction_id,
+            utilisateur_id=request.utilisateur_id,
             type_alerte="transaction_inhabituelle",
             score_risque=risque,
-            details={"motifs": motifs, "montant": requete.montant, "heure": requete.heure},
-            agence_code=requete.agence_code,
+            details={"motifs": motifs, "montant": request.montant, "heure": request.heure},
+            agence_code=request.agence_code,
         ))
         session.commit()
 
@@ -278,11 +287,11 @@ def lister_alertes(
     session: Session = Depends(obtenir_session),
 ):
     """Alertes en attente de traitement, les plus risquées d'abord."""
-    requete = session.query(AlerteFraude).filter(AlerteFraude.traitee == traitee)
+    request = session.query(AlerteFraude).filter(AlerteFraude.traitee == traitee)
     if agence_code:
-        requete = requete.filter(AlerteFraude.agence_code == agence_code)
+        request = request.filter(AlerteFraude.agence_code == agence_code)
 
-    alertes = requete.order_by(AlerteFraude.score_risque.desc()).limit(100).all()
+    alertes = request.order_by(AlerteFraude.score_risque.desc()).limit(100).all()
 
     return [
         {

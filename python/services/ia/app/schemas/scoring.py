@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 
-class RequeteScoreCredit(BaseModel):
+class RequestScoreCredit(BaseModel):
     client_id: str
     demande_id: str | None = None
     montant_demande: int = Field(gt=0, description="Montant en FCFA entiers")
@@ -19,7 +19,7 @@ class ReponseScoreCredit(BaseModel):
     recommandation: str
 
 
-class RequeteAnalyseTransaction(BaseModel):
+class RequestAnalyseTransaction(BaseModel):
     transaction_id: str
     utilisateur_id: str
     compte_id: str

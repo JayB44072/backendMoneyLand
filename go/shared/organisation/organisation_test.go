@@ -128,6 +128,50 @@ func TestConditionsAdhesionCoherentes(t *testing.T) {
 	}
 }
 
+// TestMontantOuvertureSuitLaPlaquette fige les montants imprimés sur la
+// plaquette commerciale. Ce sont les sommes réellement réclamées au guichet :
+// une dérive silencieuse ferait payer au client autre chose que l'annoncé.
+func TestMontantOuvertureSuitLaPlaquette(t *testing.T) {
+	attendu := map[CodeProduit]int64{
+		ProduitEAV: 8_900, // 2 500 + 1 000 + 400 + 5 000
+		ProduitEAT: 8_900,
+		ProduitEAP: 8_900,
+		ProduitCC:  3_900, // 2 500 + 1 000 + 400, sans minimum en compte
+		ProduitCS:  3_900,
+		ProduitCA:  29_000, // 5 000 + 10 000 + 4 000 + 10 000
+		ProduitCE:  24_000, // 5 000 + 10 000 + 4 000 + 5 000
+	}
+
+	for code, montant := range attendu {
+		c, ok := Conditions[code]
+		if !ok {
+			t.Errorf("%s : aucune condition d'adhésion", code)
+			continue
+		}
+		if got := c.MontantOuverture(); got != montant {
+			t.Errorf("%s : montant d'ouverture %d, attendu %d", code, got, montant)
+		}
+		// Le détail doit reconstituer le total annoncé, poste par poste.
+		somme := c.FraisAdhesion + c.PartSocialeMin + c.FondsSolidarite + c.MinimumEnCompte
+		if somme != montant {
+			t.Errorf("%s : le détail donne %d, le total annoncé %d", code, somme, montant)
+		}
+	}
+}
+
+func TestQualiteSocietaire(t *testing.T) {
+	// Usager tant que la part sociale n'est pas complétée à 14 000 FCFA.
+	if q := Qualite(0); q != QualiteUsager {
+		t.Errorf("sans part sociale : %s, attendu usager", q)
+	}
+	if q := Qualite(PartSocialeMembreComplete - VersementPartSociale); q != QualiteUsager {
+		t.Errorf("part sociale incomplète : %s, attendu usager", q)
+	}
+	if q := Qualite(PartSocialeMembreComplete); q != QualiteMembre {
+		t.Errorf("part sociale complétée : %s, attendu membre", q)
+	}
+}
+
 func TestTousLesProduitsOntDesConditions(t *testing.T) {
 	produits := []CodeProduit{
 		ProduitEAV, ProduitEAT, ProduitEAP, ProduitCC, ProduitCS, ProduitCA, ProduitCE,

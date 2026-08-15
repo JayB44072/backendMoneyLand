@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne, asyncHandler,
+  authentifier, exigerRole, valider, ok, cree, error, interne, asyncHandler,
 } from '../../../shared/middleware.js';
 import { ROLES, formaterFcfa, voitToutLeReseau } from '../../../shared/organisation.js';
 import { ErreurMetier } from './epargnes.js';
@@ -58,7 +58,7 @@ export function routesTontines(prisma) {
   // ─── Création ─────────────────────────────────────────────────────────────
 
   r.post('/', gestion, valider(schemaTontine), asyncHandler(async (req, res) => {
-    const { nom, createurId, miseParTour, frequence, membresIds } = req.donnees;
+    const { nom, createurId, miseParTour, frequence, membresIds } = req.data;
 
     try {
       const tontine = await prisma.$transaction(async (tx) => {
@@ -98,7 +98,7 @@ export function routesTontines(prisma) {
 
       cree(res, tontine);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'tontines/creation');
     }
   }));
@@ -114,7 +114,7 @@ export function routesTontines(prisma) {
           cotisations: { orderBy: { numeroTour: 'asc' } },
         },
       });
-      if (!tontine) return erreur(res, 404, 'Tontine introuvable', 'TONTINE_INTROUVABLE');
+      if (!tontine) return error(res, 404, 'Tontine introuvable', 'TONTINE_INTROUVABLE');
       ok(res, tontine);
     } catch (e) {
       interne(res, e, 'tontines/detail');
@@ -124,7 +124,7 @@ export function routesTontines(prisma) {
   // ─── Enregistrement d'une cotisation ──────────────────────────────────────
 
   r.post('/:id/cotisations', gestion, valider(schemaCotisation), asyncHandler(async (req, res) => {
-    const { membreId, numeroTour } = req.donnees;
+    const { membreId, numeroTour } = req.data;
     const tontineId = req.params.id;
 
     try {
@@ -161,7 +161,7 @@ export function routesTontines(prisma) {
 
       cree(res, cotisation);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'tontines/cotisation');
     }
   }));
@@ -172,7 +172,7 @@ export function routesTontines(prisma) {
     const tontineId = req.params.id;
 
     try {
-      const resultat = await prisma.$transaction(async (tx) => {
+      const result = await prisma.$transaction(async (tx) => {
         const tontine = await tx.tontine.findUnique({
           where: { id: tontineId },
           include: { membres: true },
@@ -212,13 +212,13 @@ export function routesTontines(prisma) {
       });
 
       ok(res, {
-        ...resultat,
-        message: resultat.dernierTour
+        ...result,
+        message: result.dernierTour
           ? `Dernier tour clos. La tontine est terminée. Cagnotte remise : ${formaterFcfa(resultat.cagnotte)}.`
           : `Tour ${resultat.tourClos} clos. Cagnotte de ${formaterFcfa(resultat.cagnotte)} remise au bénéficiaire.`,
       });
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'tontines/tour-suivant');
     }
   }));

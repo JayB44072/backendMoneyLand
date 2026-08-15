@@ -50,11 +50,11 @@ func TestCapteurAccumuleLesEcritures(t *testing.T) {
 
 	// On n'appelle pas Write (qui délègue au ResponseWriter réel) mais on
 	// vérifie la logique d'accumulation directement.
-	c.corps = append(c.corps, []byte(`{"a":`)...)
-	c.corps = append(c.corps, []byte(`1}`)...)
+	c.body = append(c.body, []byte(`{"a":`)...)
+	c.body = append(c.body, []byte(`1}`)...)
 
-	if string(c.corps) != `{"a":1}` {
-		t.Errorf("corps accumulé = %q", string(c.corps))
+	if string(c.body) != `{"a":1}` {
+		t.Errorf("corps accumulé = %q", string(c.body))
 	}
 }
 

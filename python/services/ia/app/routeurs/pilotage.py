@@ -11,9 +11,14 @@ from sqlalchemy.orm import Session
 from ..database import obtenir_session
 from ..modeles import PrevisionTresorerie, RapportIa, RecommandationProduit
 from ..schemas import ReponsePrevision
+from ..securite import exiger_appel_interne
 from ..utils import accord, fcfa
 
-routeur = APIRouter(prefix="/ia", tags=["pilotage"])
+routeur = APIRouter(
+    prefix="/ia",
+    tags=["pilotage"],
+    dependencies=[Depends(exiger_appel_interne)],
+)
 
 
 # ─── Prévision de trésorerie ────────────────────────────────────────────────

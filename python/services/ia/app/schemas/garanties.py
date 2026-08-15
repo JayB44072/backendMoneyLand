@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 
-class RequeteEstimation(BaseModel):
+class RequestEstimation(BaseModel):
     garantie_id: str
     type_garantie: str
     description: str | None = None

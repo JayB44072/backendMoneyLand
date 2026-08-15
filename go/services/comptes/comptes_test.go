@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestDocumentsRequisParProduit(t *testing.T) {
 
 	for _, c := range cas {
 		t.Run(string(c.produit), func(t *testing.T) {
-			obtenus := documentsRequis(c.produit)
+			obtenus := documentsRequis(c.produit, 0)
 			index := make(map[string]bool, len(obtenus))
 			for _, d := range obtenus {
 				index[d] = true
@@ -111,7 +112,7 @@ func TestAucunDoublonDansLesPieces(t *testing.T) {
 		organisation.ProduitEAV, organisation.ProduitCA, organisation.ProduitCE,
 	} {
 		vus := make(map[string]bool)
-		for _, d := range documentsRequis(produit) {
+		for _, d := range documentsRequis(produit, 0) {
 			if vus[d] {
 				t.Errorf("%s : la pièce %q apparaît deux fois", produit, d)
 			}
@@ -124,8 +125,8 @@ func TestAssociationEtEntrepriseSontDistinctes(t *testing.T) {
 	// Une association fournit ses statuts et PV ; une entreprise son registre
 	// de commerce et sa carte de contribuable. Les confondre bloquerait
 	// l'ouverture sur une pièce impossible à produire.
-	association := strings.Join(documentsRequis(organisation.ProduitCA), ",")
-	entreprise := strings.Join(documentsRequis(organisation.ProduitCE), ",")
+	association := strings.Join(documentsRequis(organisation.ProduitCA, 0), ",")
+	entreprise := strings.Join(documentsRequis(organisation.ProduitCE, 0), ",")
 
 	if strings.Contains(association, "registre_commerce") {
 		t.Error("une association n'a pas de registre de commerce")
@@ -145,10 +146,11 @@ func TestSoldeDisponibleRetrancheLeMinimum(t *testing.T) {
 		solde   int64
 		attendu int64
 	}{
-		{organisation.ProduitEAV, 100_000, 95_000},  // minimum 5 000
-		{organisation.ProduitCC, 5_000, 0},          // pile au minimum
-		{organisation.ProduitCA, 50_000, 40_000},    // minimum 10 000
-		{organisation.ProduitCE, 20_000, 15_000},    // minimum 5 000
+		{organisation.ProduitEAV, 100_000, 95_000}, // minimum 5 000
+		{organisation.ProduitCC, 5_000, 5_000},     // aucun minimum sur le chèque
+		{organisation.ProduitEAT, 5_000, 0},        // pile au minimum
+		{organisation.ProduitCA, 50_000, 40_000},   // minimum 10 000
+		{organisation.ProduitCE, 20_000, 15_000},   // minimum 5 000
 	}
 
 	for _, c := range cas {
@@ -215,4 +217,55 @@ func TestOptionnel(t *testing.T) {
 	if valeur == nil || *valeur != "Bafoussam" {
 		t.Error("une valeur renseignée doit être conservée telle quelle")
 	}
+}
+
+// ─── Pièces par signataire ───────────────────────────────────────────────────
+
+func TestDocumentsRequisParSignataire(t *testing.T) {
+	// Association et entreprise exigent une photo 4x4 et une CNI recto-verso
+	// pour chaque signataire : trois pièces par personne, numérotées, sans quoi
+	// le guichet ne saurait pas laquelle manque.
+	for _, produit := range []organisation.CodeProduit{organisation.ProduitCA, organisation.ProduitCE} {
+		docs := documentsRequis(produit, 3)
+
+		for i := 1; i <= 3; i++ {
+			for _, suffixe := range []string{"photo_4x4", "cni_recto", "cni_verso"} {
+				attendu := fmt.Sprintf("signataire%d_%s", i, suffixe)
+				if !contient(docs, attendu) {
+					t.Errorf("%s : pièce %q absente", produit, attendu)
+				}
+			}
+		}
+	}
+}
+
+func TestDocumentsRequisSansSignataire(t *testing.T) {
+	// Les comptes individuels n'ont pas de signataires : aucune pièce numérotée
+	// ne doit apparaître, même si un nombre est transmis par erreur.
+	docs := documentsRequis(organisation.ProduitEAV, 4)
+	for _, d := range docs {
+		if strings.HasPrefix(d, "signataire") {
+			t.Errorf("compte individuel : pièce de signataire inattendue %q", d)
+		}
+	}
+}
+
+func TestPiecesSignatairesBornees(t *testing.T) {
+	// Au-delà du maximum, on plafonne plutôt que de créer des centaines de
+	// lignes de pièces à partir d'une faute de frappe.
+	if p := piecesSignataires(0); p != nil {
+		t.Errorf("zéro signataire devrait ne produire aucune pièce, obtenu %d", len(p))
+	}
+	if p := piecesSignataires(NombreSignatairesMax + 5); len(p) != NombreSignatairesMax*3 {
+		t.Errorf("plafond non respecté : %d pièces", len(p))
+	}
+}
+
+func contient(liste []string, valeur string) bool {
+	for _, v := range liste {
+		if v == valeur {
+			return true
+		}
+	}
+	return false
 }

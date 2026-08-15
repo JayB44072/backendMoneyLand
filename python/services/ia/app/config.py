@@ -37,6 +37,16 @@ class Reglages(BaseSettings):
     url_credits: str = "http://localhost:8084"
     url_comptes: str = "http://localhost:8082"
 
+    # ─── Appels de service à service ─────────────────────────────────────────
+    # Même secret que la route interne du service Config. La valeur par défaut
+    # ne vaut que pour le développement : en production, elle vient de
+    # l'environnement.
+    interne_secret: str = "mymofi-interne-dev"
+
+    # Racine des pièces justificatives. Tout chemin reçu par le service est
+    # résolu sous ce répertoire et jamais ailleurs.
+    repertoire_documents: str = "documents"
+
     # ─── Seuils par défaut ───────────────────────────────────────────────────
     # La source réelle est preferences.configuration_systeme ; ces valeurs ne
     # servent que si la configuration est injoignable.

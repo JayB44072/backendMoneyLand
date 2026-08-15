@@ -129,7 +129,7 @@ func TestSoldeTheoriqueApresSequenceReelle(t *testing.T) {
 	s := sessionTest(50_000, 0, 0)
 
 	mouvements := []struct {
-		depot  bool
+		depot   bool
 		montant int64
 	}{
 		{true, 25_000}, {true, 100_000}, {false, 40_000},

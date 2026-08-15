@@ -4,7 +4,7 @@
 // ils traversent la Gateway puis le processus main d'Electron et s'affichent
 // tels quels dans l'application. Aucun jargon technique, aucune fuite de
 // détail interne.
-package reponse
+package response
 
 import (
 	"log"

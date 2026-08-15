@@ -11,6 +11,9 @@
  */
 
 import express from 'express';
+import http from 'http';
+import https from 'https';
+import { URL } from 'url';
 
 const app = express();
 
@@ -43,20 +46,24 @@ const ROUTAGE = [
   ['/preferences',  'config'],
   ['/config',       'config'],
   ['/notifications', 'config'],
+  ['/rapports',     'comptes'],
   ['/sync',         'sync'],
-  ['/ia',           'ia'],
 ];
 
 /**
  * Routes internes, réservées aux appels de service à service. Elles ne doivent
  * jamais être joignables depuis une application : elles court-circuitent les
  * contrôles d'agence.
+ *
+ * `/ia` en fait partie : le service IA est appelé par les autres services, pas
+ * par les applications. Il est absent de ROUTAGE, et listé ici pour que la
+ * règle reste explicite si quelqu'un l'y rajoute un jour.
  */
-const PREFIXES_INTERDITS = ['/interne', '/notifications/interne'];
+const PREFIXES_INTERDITS = ['/interne', '/notifications/interne', '/ia'];
 
-function serviceCible(chemin) {
+function serviceCible(path) {
   for (const [prefixe, service] of ROUTAGE) {
-    if (chemin === prefixe || chemin.startsWith(prefixe + '/') || chemin.startsWith(prefixe + '?')) {
+    if (path === prefixe || path.startsWith(prefixe + '/') || path.startsWith(prefixe + '?')) {
       return service;
     }
   }
@@ -70,36 +77,36 @@ function serviceCible(chemin) {
  * processus Gateway par site. À remplacer par Redis le jour où la Gateway
  * tournera en plusieurs instances.
  */
-const compteurs = new Map();
+const counters = new Map();
 
 function limiter({ fenetreMs, maximum }) {
-  return (req, res, suite) => {
+  return (req, res, next) => {
     const cle = `${req.ip}:${req.path}`;
     const maintenant = Date.now();
 
-    const entree = compteurs.get(cle);
-    if (!entree || maintenant > entree.expire) {
-      compteurs.set(cle, { compte: 1, expire: maintenant + fenetreMs });
-      return suite();
+    const entry = counters.get(cle);
+    if (!entry || maintenant > entry.expire) {
+      counters.set(cle, { compte: 1, expire: maintenant + fenetreMs });
+      return next();
     }
 
-    entree.compte++;
-    if (entree.compte > maximum) {
-      const secondes = Math.ceil((entree.expire - maintenant) / 1000);
+    entry.compte++;
+    if (entry.compte > maximum) {
+      const secondes = Math.ceil((entry.expire - maintenant) / 1000);
       return res.status(429).json({
         message: `Trop de tentatives. Réessayez dans ${secondes} seconde${secondes > 1 ? 's' : ''}.`,
         code: 'TROP_DE_REQUETES',
       });
     }
-    suite();
+    next();
   };
 }
 
 // Purge périodique pour que la table ne grossisse pas indéfiniment.
 setInterval(() => {
   const maintenant = Date.now();
-  for (const [cle, entree] of compteurs) {
-    if (maintenant > entree.expire) compteurs.delete(cle);
+  for (const [cle, entry] of counters) {
+    if (maintenant > entry.expire) counters.delete(cle);
   }
 }, 60_000).unref();
 
@@ -110,7 +117,7 @@ app.use(express.json({ limit: '5mb' }));
 
 // Les applications tournent en local (Electron) ou en natif (mobile) : seule
 // une origine explicitement configurée est acceptée.
-app.use((req, res, suite) => {
+app.use((req, res, next) => {
   const origine = process.env.ORIGINE_AUTORISEE;
   if (origine) {
     res.setHeader('Access-Control-Allow-Origin', origine);
@@ -118,7 +125,7 @@ app.use((req, res, suite) => {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
-  suite();
+  next();
 });
 
 // La connexion est la porte d'entrée : c'est elle qu'on protège en premier
@@ -138,11 +145,11 @@ app.get('/sante/services', async (_req, res) => {
   const resultats = await Promise.all(
     Object.entries(SERVICES).map(async ([nom, base]) => {
       try {
-        const controleur = new AbortController();
-        const minuteur = setTimeout(() => controleur.abort(), 3000);
-        const reponse = await fetch(`${base}/sante`, { signal: controleur.signal });
-        clearTimeout(minuteur);
-        return { service: nom, statut: reponse.ok ? 'ok' : 'degrade', url: base };
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const response = await fetch(`${base}/sante`, { signal: controller.signal });
+        clearTimeout(timer);
+        return { service: nom, statut: response.ok ? 'ok' : 'degrade', url: base };
       } catch {
         return { service: nom, statut: 'injoignable', url: base };
       }
@@ -150,6 +157,49 @@ app.get('/sante/services', async (_req, res) => {
   );
   res.json(resultats);
 });
+
+// ─── Proxy HTTP natif ────────────────────────────────────────────────────────
+
+function proxy(cible, req, res) {
+  return new Promise((resolve) => {
+    const u = new URL(cible);
+    const corps = ['GET', 'HEAD'].includes(req.method) ? null : JSON.stringify(req.body);
+    const opts = {
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + (u.search || ''),
+      method: req.method,
+      headers: {
+        'content-type': 'application/json',
+        ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+        ...(req.headers['x-agence-code'] ? { 'x-agence-code': req.headers['x-agence-code'] } : {}),
+        ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}),
+        ...(corps ? { 'content-length': Buffer.byteLength(corps) } : {}),
+      },
+    };
+    const lib = u.protocol === 'https:' ? https : http;
+    const preq = lib.request(opts, (presp) => {
+      res.status(presp.statusCode);
+      const ct = presp.headers['content-type'];
+      if (ct) res.setHeader('Content-Type', ct);
+      const chunks = [];
+      presp.on('data', c => chunks.push(c));
+      presp.on('end', () => { res.send(Buffer.concat(chunks)); resolve(); });
+    });
+    preq.on('error', (e) => {
+      console.error(`gateway proxy error (${cible}):`, e.message);
+      res.status(503).json({ message: 'Service temporairement indisponible.', code: 'SERVICE_INDISPONIBLE' });
+      resolve();
+    });
+    preq.setTimeout(30_000, () => {
+      preq.destroy();
+      res.status(504).json({ message: 'Le serveur met trop de temps à répondre. Réessayez.', code: 'TIMEOUT' });
+      resolve();
+    });
+    if (corps) preq.write(corps);
+    preq.end();
+  });
+}
 
 // ─── Acheminement ───────────────────────────────────────────────────────────
 
@@ -164,48 +214,7 @@ app.use(async (req, res) => {
   }
 
   const cible = SERVICES[service] + req.originalUrl;
-
-  // Les en-têtes de saut (hop-by-hop) et ceux gérés par fetch ne se relaient pas.
-  const entetes = { ...req.headers };
-  delete entetes.host;
-  delete entetes['content-length'];
-  delete entetes.connection;
-
-  const controleur = new AbortController();
-  const minuteur = setTimeout(() => controleur.abort(), 30_000);
-
-  try {
-    const reponse = await fetch(cible, {
-      method: req.method,
-      headers: entetes,
-      body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body),
-      signal: controleur.signal,
-    });
-
-    const texte = await reponse.text();
-    res.status(reponse.status);
-
-    const typeContenu = reponse.headers.get('content-type');
-    if (typeContenu) res.setHeader('Content-Type', typeContenu);
-
-    res.send(texte);
-  } catch (e) {
-    if (e.name === 'AbortError') {
-      console.error(`gateway: timeout on ${service} (${cible})`);
-      return res.status(504).json({
-        message: 'Le serveur met trop de temps à répondre. Réessayez.',
-        code: 'TIMEOUT',
-      });
-    }
-
-    console.error(`gateway: ${service} unreachable (${cible}):`, e.message);
-    res.status(503).json({
-      message: 'Service temporairement indisponible. Vos données locales sont conservées.',
-      code: 'SERVICE_INDISPONIBLE',
-    });
-  } finally {
-    clearTimeout(minuteur);
-  }
+  await proxy(cible, req, res);
 });
 
 const port = process.env.PORT || 8080;

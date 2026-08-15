@@ -16,12 +16,12 @@ import (
 
 // Config décrit la connexion d'un service à son schéma.
 type Config struct {
-	Hote       string
-	Port       string
+	Hote        string
+	Port        string
 	Utilisateur string
-	MotDePasse string
-	Base       string
-	Schema     string
+	MotDePasse  string
+	Base        string
+	Schema      string
 }
 
 // DepuisEnv construit la configuration à partir des variables d'environnement,

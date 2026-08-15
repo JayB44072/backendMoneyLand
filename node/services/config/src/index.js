@@ -12,10 +12,11 @@ import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, erreur, interne,
+  authentifier, exigerRole, valider, ok, error, interne,
   asyncHandler, gestionnaireErreurs,
 } from '../../../shared/middleware.js';
 import { ROLES } from '../../../shared/organisation.js';
+import { installerTempsReel, pousserVers, postesConnectes } from './temps-reel.js';
 
 const prisma = new PrismaClient();
 
@@ -86,6 +87,9 @@ const schemaNotificationInterne = z.object({
   message: z.string().min(1),
   type: z.enum(['transaction', 'compte', 'credit', 'epargne', 'assurance', 'securite', 'information']).optional(),
   cibleId: z.string().uuid().optional(),
+  // Route ouverte au clic — chemin applicatif, jamais une URL externe : une
+  // notification ne doit pas pouvoir emmener son destinataire hors de l'app.
+  lien: z.string().max(200).regex(/^\/[\w\-/]*$/, 'Le lien doit être un chemin interne').optional(),
 });
 
 /**
@@ -93,7 +97,7 @@ const schemaNotificationInterne = z.object({
  * Un échec de push n'est jamais bloquant : la notification reste lisible
  * dans l'application.
  */
-async function envoyerPushExpo(utilisateurId, titre, message, donnees) {
+async function envoyerPushExpo(utilisateurId, titre, message, data) {
   try {
     const prefs = await prisma.preferenceUtilisateur.findUnique({
       where: { utilisateurId },
@@ -107,7 +111,7 @@ async function envoyerPushExpo(utilisateurId, titre, message, donnees) {
       to: j.jeton,
       title: titre,
       body: message,
-      data: donnees ?? {},
+      data: data ?? {},
       sound: 'default',
     }));
 
@@ -123,8 +127,8 @@ async function envoyerPushExpo(utilisateurId, titre, message, donnees) {
     }
 
     // Retire les jetons devenus invalides (appareil désinstallé).
-    const corps = await rep.json();
-    const tickets = Array.isArray(corps?.data) ? corps.data : [];
+    const body = await rep.json();
+    const tickets = Array.isArray(body?.data) ? body.data : [];
     for (let i = 0; i < tickets.length; i++) {
       if (tickets[i]?.details?.error === 'DeviceNotRegistered') {
         await prisma.jetonPush.delete({ where: { jeton: jetons[i].jeton } }).catch(() => {});
@@ -144,14 +148,23 @@ function routesNotifications() {
   r.post('/interne', valider(schemaNotificationInterne), asyncHandler(async (req, res) => {
     const secret = req.get('X-Interne-Secret');
     if (!secret || secret !== (process.env.INTERNE_SECRET || 'mymofi-interne-dev')) {
-      return erreur(res, 401, 'Accès interne uniquement', 'ACCES_REFUSE');
+      return error(res, 401, 'Accès interne uniquement', 'ACCES_REFUSE');
     }
 
     try {
-      const notif = await prisma.notification.create({ data: req.donnees });
+      const notif = await prisma.notification.create({ data: req.data });
+
+      // Poste allumé : la notification apparaît immédiatement. Poste éteint :
+      // le push Expo prend le relais, et la notification attend en base.
+      const nonLues = await prisma.notification.count({
+        where: { utilisateurId: notif.utilisateurId, lu: false },
+      });
+      pousserVers(notif.utilisateurId, { type: 'notification', notification: notif, nonLues });
+
       envoyerPushExpo(notif.utilisateurId, notif.titre, notif.message, {
         type: notif.type,
         cibleId: notif.cibleId,
+        lien: notif.lien,
       });
       ok(res, notif, 201);
     } catch (e) {
@@ -186,6 +199,7 @@ function routesNotifications() {
         where: { utilisateurId: req.utilisateur.id, lu: false },
         data: { lu: true, luLe: new Date() },
       });
+      pousserVers(req.utilisateur.id, { type: 'compteur', nonLues: 0 });
       ok(res, { fait: true });
     } catch (e) {
       interne(res, e, 'notifications/tout-lu');
@@ -196,12 +210,20 @@ function routesNotifications() {
     try {
       const notif = await prisma.notification.findUnique({ where: { id: req.params.id } });
       if (!notif || notif.utilisateurId !== req.utilisateur.id) {
-        return erreur(res, 404, 'Notification introuvable', 'INTROUVABLE');
+        return error(res, 404, 'Notification introuvable', 'INTROUVABLE');
       }
       const maj = await prisma.notification.update({
         where: { id: notif.id },
         data: { lu: true, luLe: new Date() },
       });
+
+      // Le compteur est recalculé côté serveur : deux postes ouverts sur le
+      // même compte doivent afficher le même nombre, pas chacun sa décrémentation.
+      const nonLues = await prisma.notification.count({
+        where: { utilisateurId: req.utilisateur.id, lu: false },
+      });
+      pousserVers(req.utilisateur.id, { type: 'compteur', nonLues });
+
       ok(res, maj);
     } catch (e) {
       interne(res, e, 'notifications/lue');
@@ -211,7 +233,7 @@ function routesNotifications() {
   // L'app mobile enregistre son jeton Expo à chaque démarrage.
   r.post('/jeton', valider(schemaJetonPush), asyncHandler(async (req, res) => {
     try {
-      const { jeton, plateforme } = req.donnees;
+      const { jeton, plateforme } = req.data;
       const enregistre = await prisma.jetonPush.upsert({
         where: { jeton },
         update: { utilisateurId: req.utilisateur.id, plateforme: plateforme ?? 'android' },
@@ -247,8 +269,8 @@ function routesPreferences() {
     try {
       const prefs = await prisma.preferenceUtilisateur.upsert({
         where: { utilisateurId: req.utilisateur.id },
-        update: req.donnees,
-        create: { utilisateurId: req.utilisateur.id, ...req.donnees },
+        update: req.data,
+        create: { utilisateurId: req.utilisateur.id, ...req.data },
       });
       ok(res, prefs);
     } catch (e) {
@@ -291,16 +313,16 @@ function routesConfig() {
   r.put('/:cle', exigerRole(ROLES.DIRECTION_GENERALE), valider(schemaConfig),
     asyncHandler(async (req, res) => {
       const { cle } = req.params;
-      const { valeur } = req.donnees;
+      const { valeur } = req.data;
 
       try {
         const existant = await prisma.configurationSysteme.findUnique({ where: { cle } });
         if (!existant) {
-          return erreur(res, 404, `Le paramètre « ${cle} » n'existe pas`, 'PARAMETRE_INTROUVABLE');
+          return error(res, 404, `Le paramètre « ${cle} » n'existe pas`, 'PARAMETRE_INTROUVABLE');
         }
 
         if (!valeurCoherente(valeur, existant.typeValeur)) {
-          return erreur(res, 400,
+          return error(res, 400,
             `La valeur ne correspond pas au type attendu (${existant.typeValeur})`,
             'VALEUR_INVALIDE');
         }
@@ -321,7 +343,9 @@ function routesConfig() {
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-app.get('/sante', (_req, res) => res.json({ service: 'config', statut: 'ok' }));
+app.get('/sante', (_req, res) => res.json({
+  service: 'config', statut: 'ok', tempsReel: postesConnectes(),
+}));
 app.use('/preferences', routesPreferences());
 app.use('/config', routesConfig());
 app.use('/notifications', routesNotifications());
@@ -335,6 +359,8 @@ installerParametresInitiaux()
     const serveur = app.listen(port, () => {
       console.log(`config service listening on :${port}`);
     });
+
+    installerTempsReel(serveur);
 
     for (const signal of ['SIGTERM', 'SIGINT']) {
       process.on(signal, () => {

@@ -116,9 +116,9 @@ func (c Credit) ResteDu() int64 {
 type StatutEcheance string
 
 const (
-	EcheanceAVenir            StatutEcheance = "a_venir"
-	EcheancePayee             StatutEcheance = "paye"
-	EcheanceEnRetard          StatutEcheance = "en_retard"
+	EcheanceAVenir             StatutEcheance = "a_venir"
+	EcheancePayee              StatutEcheance = "paye"
+	EcheanceEnRetard           StatutEcheance = "en_retard"
 	EcheancePartiellementPayee StatutEcheance = "partiellement_paye"
 )
 

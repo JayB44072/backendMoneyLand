@@ -33,8 +33,8 @@ func (JournalSync) TableName() string { return "sync.journal_sync" }
 type Destination string
 
 const (
-	DestBddLocale      Destination = "bdd_locale"
-	DestBddSiege       Destination = "bdd_siege"
+	DestBddLocale       Destination = "bdd_locale"
+	DestBddSiege        Destination = "bdd_siege"
 	DestEmailEntreprise Destination = "email_entreprise"
 )
 

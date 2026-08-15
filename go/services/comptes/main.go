@@ -4,6 +4,7 @@ package main
 import (
 	"log"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -17,7 +18,7 @@ func main() {
 	db := bdd.OuvrirOuPanic("comptes")
 
 	if err := db.AutoMigrate(
-		&Client{}, &CompteBancaire{}, &DocumentKyc{},
+		&CompteBancaire{}, &DocumentKyc{},
 		&MembreAssociation{}, &DirigeantEntreprise{},
 	); err != nil {
 		log.Fatalf("fatal: migration failed: %v", err)
@@ -80,6 +81,24 @@ func main() {
 				organisation.RoleDirectionGenerale,
 			), s.validerCompte)
 
+			// Règlement des modalités : le client depuis le mobile, ou le
+			// guichet qui encaisse en espèces pour lui.
+			comptes.POST("/:id/paiement", jwtauth.ExigerRole(
+				organisation.RoleClient,
+				organisation.RoleGuichetiere,
+				organisation.RoleCaissiere,
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.enregistrerPaiement)
+
+			// Revenir sur une approbation tant que rien n'est encaissé.
+			comptes.POST("/:id/annulation-validation", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.annulerValidation)
+
 			comptes.POST("/:id/suspension", jwtauth.ExigerRole(
 				organisation.RoleDirecteurAgence,
 				organisation.RoleDirectionGenerale,
@@ -94,6 +113,11 @@ func main() {
 			), s.validerDocument)
 
 			comptes.POST("/documents", s.deposerDocument)
+
+			// Téléversement réel de la pièce. Le client dépose les siennes
+			// depuis le mobile ; le guichet scanne celles apportées en agence.
+			comptes.POST("/documents/televersement", s.televerserDocument)
+			comptes.GET("/documents/:id/fichier", s.fichierDocument)
 			comptes.GET("", s.listerComptes)
 			comptes.GET("/:id", s.detailCompte)
 		}
@@ -102,8 +126,55 @@ func main() {
 		{
 			clients.GET("/recherche", s.rechercherClients)
 			clients.GET("/:id", s.detailClient)
+			clients.PUT("/:id", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.modifierClient)
+			// Réactivation, restriction en lecture seule et levée : mêmes
+			// détenteurs que la désactivation.
+			clients.POST("/:id/reactivation", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.reactiverClient)
+			clients.POST("/:id/restriction", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.restreindreClient)
+			clients.DELETE("/:id/restriction", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.leverRestrictionClient)
+			clients.DELETE("/:id", jwtauth.ExigerRole(
+				organisation.RoleDirecteurAgence,
+				organisation.RoleRepresentantDirecteur,
+				organisation.RoleDirectionGenerale,
+			), s.supprimerClient)
+		}
+
+		rapports := api.Group("/rapports")
+		{
+			rapports.GET("/tableau-bord", s.tableauBord)
 		}
 	}
+
+	// Balayage périodique des dossiers dont le délai de règlement est passé.
+	// Sans lui, un compte approuvé mais jamais réglé garderait son numéro
+	// réservé indéfiniment et resterait dans la file du guichet. Le premier
+	// passage a lieu peu après le démarrage pour rattraper ce qui a expiré
+	// pendant que le service était arrêté.
+	go func() {
+		time.Sleep(30 * time.Second)
+		s.expirerDossiersNonRegles()
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			s.expirerDossiersNonRegles()
+		}
+	}()
 
 	port := os.Getenv("PORT")
 	if port == "" {

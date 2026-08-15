@@ -14,7 +14,7 @@ import (
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 type Serveur struct {
@@ -60,6 +60,43 @@ func chargerCompteVerrouille(tx *gorm.DB, compteID uuid.UUID) (CompteLecture, er
 	return compte, err
 }
 
+// refuserSiClientRestreint bloque toute opération sur le compte d'un client
+// placé en lecture seule ou désactivé par son agence.
+//
+// Le contrôle porte sur le titulaire, pas sur l'agent au guichet : une
+// restriction posée sur un client doit tenir quel que soit le canal emprunté
+// pour la contourner. L'échéance est comparée en base afin que l'horloge de
+// référence reste celle de PostgreSQL.
+func refuserSiClientRestreint(tx *gorm.DB, utilisateurID uuid.UUID) error {
+	var etat struct {
+		Actif            bool    `gorm:"column:actif"`
+		EnLectureSeule   bool    `gorm:"column:en_lecture_seule"`
+		MotifRestriction *string `gorm:"column:motif_restriction"`
+	}
+	err := tx.Raw(`
+		SELECT actif,
+		       (lecture_seule_jusqua IS NOT NULL AND lecture_seule_jusqua > NOW()) AS en_lecture_seule,
+		       motif_restriction
+		FROM auth.utilisateurs WHERE id = ?`, utilisateurID).Scan(&etat).Error
+	if err != nil {
+		return err
+	}
+
+	if !etat.Actif {
+		return errMetier{403,
+			"Le compte de ce client est désactivé : aucune opération n'est possible",
+			"CLIENT_DESACTIVE"}
+	}
+	if etat.EnLectureSeule {
+		message := "Ce client est en lecture seule : aucune opération n'est possible"
+		if etat.MotifRestriction != nil && *etat.MotifRestriction != "" {
+			message += ". Motif : " + *etat.MotifRestriction
+		}
+		return errMetier{403, message, "CLIENT_RESTREINT"}
+	}
+	return nil
+}
+
 func majSolde(tx *gorm.DB, compteID uuid.UUID, nouveauSolde int64) error {
 	return tx.Model(&CompteLecture{}).
 		Where("id = ?", compteID).
@@ -79,13 +116,13 @@ func (s *Serveur) depot(c *gin.Context) {
 
 	var req requeteDepot
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le compte et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Le compte et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	compteID, err := uuid.Parse(req.CompteID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
 		return
 	}
 
@@ -100,6 +137,9 @@ func (s *Serveur) depot(c *gin.Context) {
 		}
 		if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Ce compte appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
+		}
+		if err := refuserSiClientRestreint(tx, compte.UtilisateurID); err != nil {
+			return err
 		}
 
 		// Une caissière encaisse depuis sa caisse : sans session ouverte,
@@ -163,7 +203,7 @@ func (s *Serveur) depot(c *gin.Context) {
 		return
 	}
 
-	reponse.Cree(c, transaction)
+	response.Cree(c, transaction)
 }
 
 // ─── Retrait ────────────────────────────────────────────────────────────────
@@ -179,13 +219,13 @@ func (s *Serveur) retrait(c *gin.Context) {
 
 	var req requeteRetrait
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le compte et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Le compte et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	compteID, err := uuid.Parse(req.CompteID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
 		return
 	}
 
@@ -203,6 +243,9 @@ func (s *Serveur) retrait(c *gin.Context) {
 		}
 		if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Ce compte appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
+		}
+		if err := refuserSiClientRestreint(tx, compte.UtilisateurID); err != nil {
+			return err
 		}
 
 		disponible := compte.SoldeDisponible()
@@ -289,7 +332,7 @@ func (s *Serveur) retrait(c *gin.Context) {
 		return
 	}
 
-	reponse.Cree(c, transaction)
+	response.Cree(c, transaction)
 }
 
 // ─── Virement ───────────────────────────────────────────────────────────────
@@ -306,22 +349,22 @@ func (s *Serveur) virement(c *gin.Context) {
 
 	var req requeteVirement
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Les deux comptes et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Les deux comptes et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	sourceID, err := uuid.Parse(req.CompteSourceID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant du compte source invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant du compte source invalide", "ID_INVALIDE")
 		return
 	}
 	destID, err := uuid.Parse(req.CompteDestinationID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant du compte destinataire invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant du compte destinataire invalide", "ID_INVALIDE")
 		return
 	}
 	if sourceID == destID {
-		reponse.Invalide(c, "Le compte source et le compte destinataire doivent être différents", "COMPTES_IDENTIQUES")
+		response.Invalide(c, "Le compte source et le compte destinataire doivent être différents", "COMPTES_IDENTIQUES")
 		return
 	}
 
@@ -356,6 +399,14 @@ func (s *Serveur) virement(c *gin.Context) {
 		}
 		if claims.Role != organisation.RoleDirectionGenerale && source.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Le compte source appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
+		}
+		// Les deux titulaires sont contrôlés : un client restreint ne doit ni
+		// envoyer, ni servir de destination pour contourner sa restriction.
+		if err := refuserSiClientRestreint(tx, source.UtilisateurID); err != nil {
+			return err
+		}
+		if err := refuserSiClientRestreint(tx, destination.UtilisateurID); err != nil {
+			return err
 		}
 
 		disponible := source.SoldeDisponible()
@@ -449,7 +500,7 @@ func (s *Serveur) virement(c *gin.Context) {
 		return
 	}
 
-	reponse.Cree(c, txEnvoi)
+	response.Cree(c, txEnvoi)
 }
 
 // ─── Validation Direction Générale ──────────────────────────────────────────
@@ -460,10 +511,10 @@ func (s *Serveur) enAttenteValidation(c *gin.Context) {
 		Order("created_at").
 		Find(&transactions).Error
 	if err != nil {
-		reponse.Interne(c, err, "enAttenteValidation")
+		response.Interne(c, err, "enAttenteValidation")
 		return
 	}
-	reponse.OK(c, transactions)
+	response.OK(c, transactions)
 }
 
 type requeteValidationDG struct {
@@ -476,17 +527,17 @@ func (s *Serveur) validerRetrait(c *gin.Context) {
 
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var req requeteValidationDG
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "La décision doit être « approuver » ou « rejeter »", "DECISION_INVALIDE")
+		response.Invalide(c, "La décision doit être « approuver » ou « rejeter »", "DECISION_INVALIDE")
 		return
 	}
 	if req.Decision == "rejeter" && strings.TrimSpace(req.Motif) == "" {
-		reponse.Invalide(c, "Un motif est obligatoire pour rejeter un retrait", "MOTIF_REQUIS")
+		response.Invalide(c, "Un motif est obligatoire pour rejeter un retrait", "MOTIF_REQUIS")
 		return
 	}
 
@@ -568,7 +619,7 @@ func (s *Serveur) validerRetrait(c *gin.Context) {
 	}
 
 	transaction.ValidePar = &claims.UtilisateurID
-	reponse.OK(c, transaction)
+	response.OK(c, transaction)
 }
 
 // ─── Consultation ───────────────────────────────────────────────────────────
@@ -583,7 +634,7 @@ func (s *Serveur) lister(c *gin.Context) {
 	if compteID := c.Query("compteId"); compteID != "" {
 		id, err := uuid.Parse(compteID)
 		if err != nil {
-			reponse.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
+			response.Invalide(c, "Identifiant de compte invalide", "ID_INVALIDE")
 			return
 		}
 		q = q.Where("compte_id = ?", id)
@@ -601,10 +652,10 @@ func (s *Serveur) lister(c *gin.Context) {
 
 	var transactions []Transaction
 	if err := q.Order("created_at DESC").Limit(limite).Find(&transactions).Error; err != nil {
-		reponse.Interne(c, err, "lister")
+		response.Interne(c, err, "lister")
 		return
 	}
-	reponse.OK(c, transactions)
+	response.OK(c, transactions)
 }
 
 // ─── Erreurs métier ─────────────────────────────────────────────────────────
@@ -620,10 +671,10 @@ func (e errMetier) Error() string { return e.message }
 
 func repondreErreur(c *gin.Context, err error, contexte string) {
 	if e, ok := err.(errMetier); ok {
-		reponse.Erreur(c, e.statut, e.message, e.code)
+		response.Erreur(c, e.statut, e.message, e.code)
 		return
 	}
-	reponse.Interne(c, err, contexte)
+	response.Interne(c, err, contexte)
 }
 
 // ─── Utilitaires ────────────────────────────────────────────────────────────

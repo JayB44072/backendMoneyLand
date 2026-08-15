@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 
-class RequeteComparaisonVisages(BaseModel):
+class RequestComparaisonVisages(BaseModel):
     client_id: str
     photo_cni_chemin: str
     photo_selfie_chemin: str
@@ -18,9 +18,25 @@ class ReponseComparaisonVisages(BaseModel):
     score: float
     seuil_applique: float
     message: str
+    # Vivacité du selfie : « vivant », « douteux » ou « reproduction ». Séparée
+    # de la correspondance des visages — un fraudeur peut présenter la vraie
+    # photo du vrai titulaire ; c'est la vivacité qui le démasque.
+    vivacite: str = "non_evaluee"
+    score_vivacite: float = 0.0
 
 
-class RequeteOcr(BaseModel):
+class RequestVivacite(BaseModel):
+    chemin_fichier: str
+
+
+class ReponseVivacite(BaseModel):
+    verdict: str
+    score: float
+    indices: dict
+    message: str
+
+
+class RequestOcr(BaseModel):
     client_id: str
     document_id: str
     type_document: str
@@ -34,7 +50,7 @@ class ReponseOcr(BaseModel):
     message: str
 
 
-class RequeteAuthenticite(BaseModel):
+class RequestAuthenticite(BaseModel):
     document_id: str
     chemin_fichier: str
 

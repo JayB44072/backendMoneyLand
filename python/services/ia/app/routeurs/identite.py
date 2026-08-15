@@ -12,12 +12,18 @@ from ..config import reglages
 from ..database import obtenir_session
 from ..modeles import DetectionFauxDocument, ExtractionOcr, VerificationIdentite
 from ..schemas import (
-    ReponseAuthenticite, ReponseComparaisonVisages, ReponseOcr,
-    RequeteAuthenticite, RequeteComparaisonVisages, RequeteOcr,
+    ReponseAuthenticite, ReponseComparaisonVisages, ReponseOcr, ReponseVivacite,
+    RequestAuthenticite, RequestComparaisonVisages, RequestOcr, RequestVivacite,
 )
+from ..securite import exiger_appel_interne, resoudre_document
 from ..utils import exiger
+from ..vivacite import analyser_vivacite
 
-routeur = APIRouter(prefix="/ia", tags=["identité"])
+routeur = APIRouter(
+    prefix="/ia",
+    tags=["identité"],
+    dependencies=[Depends(exiger_appel_interne)],
+)
 
 
 # Champs attendus selon la pièce : ce qui n'est pas listé n'est pas extrait.
@@ -31,7 +37,7 @@ CHAMPS_ATTENDUS = {
 
 @routeur.post("/comparer-visages", response_model=ReponseComparaisonVisages)
 def comparer_visages(
-    requete: RequeteComparaisonVisages,
+    request: RequestComparaisonVisages,
     session: Session = Depends(obtenir_session),
 ) -> ReponseComparaisonVisages:
     """Compare le visage de la CNI avec celui du selfie.
@@ -41,20 +47,21 @@ def comparer_visages(
     """
     exiger("comparaison_visages")
 
-    seuil = requete.seuil if requete.seuil is not None else reglages.seuil_similarite_visage
+    seuil = request.seuil if request.seuil is not None else reglages.seuil_similarite_visage
 
-    for chemin, libelle in (
-        (requete.photo_cni_chemin, "la photo de la CNI"),
-        (requete.photo_selfie_chemin, "le selfie"),
-    ):
-        if not Path(chemin).is_file():
-            raise HTTPException(status_code=400, detail=f"Fichier introuvable pour {libelle}")
+    photo_cni = resoudre_document(request.photo_cni_chemin)
+    photo_selfie = resoudre_document(request.photo_selfie_chemin)
+
+    # Vivacité d'abord : reconnaître le bon visage sur une photo de photo ne
+    # prouve rien. On l'évalue avec OpenCV, indépendamment de DeepFace, pour que
+    # le signal existe même sans reconnaissance faciale installée.
+    vivacite = analyser_vivacite(photo_selfie)
 
     debut = time.monotonic()
     verification = VerificationIdentite(
-        client_id=requete.client_id,
-        photo_cni_chemin=requete.photo_cni_chemin,
-        photo_selfie_chemin=requete.photo_selfie_chemin,
+        client_id=request.client_id,
+        photo_cni_chemin=request.photo_cni_chemin,
+        photo_selfie_chemin=request.photo_selfie_chemin,
         seuil_applique=seuil,
     )
 
@@ -62,8 +69,8 @@ def comparer_visages(
         from deepface import DeepFace
 
         resultat = DeepFace.verify(
-            img1_path=requete.photo_cni_chemin,
-            img2_path=requete.photo_selfie_chemin,
+            img1_path=str(photo_cni),
+            img2_path=str(photo_selfie),
             model_name="Facenet512",
             detector_backend="retinaface",
             enforce_detection=True,
@@ -82,16 +89,26 @@ def comparer_visages(
         session.add(verification)
         session.commit()
 
+        # Le message combine les deux verdicts : un visage qui correspond mais
+        # une vivacité douteuse doit alerter l'agent, pas le rassurer.
+        if not correspondance:
+            message = ("Le visage du selfie ne correspond pas à celui de la CNI. "
+                       "Contrôlez les pièces manuellement avant de valider le compte.")
+        elif vivacite.verdict == "reproduction":
+            message = ("Le visage correspond, mais le selfie ressemble à une photo "
+                       "de photo. " + vivacite.message)
+        elif vivacite.verdict == "douteux":
+            message = ("Le visage correspond. " + vivacite.message)
+        else:
+            message = "Le visage du selfie correspond à celui de la CNI, prise en direct."
+
         return ReponseComparaisonVisages(
             correspondance=correspondance,
             score=round(score, 4),
             seuil_applique=seuil,
-            message=(
-                "Le visage du selfie correspond à celui de la CNI."
-                if correspondance
-                else "Le visage du selfie ne correspond pas à celui de la CNI. "
-                     "Contrôlez les pièces manuellement avant de valider le compte."
-            ),
+            message=message,
+            vivacite=vivacite.verdict,
+            score_vivacite=vivacite.score,
         )
 
     except ValueError as e:
@@ -117,9 +134,33 @@ def comparer_visages(
         ) from e
 
 
+@routeur.post("/verifier-vivacite", response_model=ReponseVivacite)
+def verifier_vivacite(request: RequestVivacite) -> ReponseVivacite:
+    """Évalue si un selfie est une prise de vue en direct.
+
+    Contrôle indépendant de la reconnaissance faciale : il ne nécessite
+    qu'OpenCV et fonctionne donc même quand DeepFace n'est pas installé. Utile
+    dès le dépôt du selfie, avant de mobiliser le modèle de comparaison.
+
+    Un verdict « reproduction » n'est jamais un rejet automatique : c'est un
+    signal pour que l'agent exige une nouvelle prise, en personne si besoin.
+    """
+    exiger("vision")
+
+    chemin = resoudre_document(request.chemin_fichier)
+    resultat = analyser_vivacite(chemin)
+
+    return ReponseVivacite(
+        verdict=resultat.verdict,
+        score=resultat.score,
+        indices=resultat.indices,
+        message=resultat.message,
+    )
+
+
 @routeur.post("/extraire-document", response_model=ReponseOcr)
 def extraire_document(
-    requete: RequeteOcr,
+    request: RequestOcr,
     session: Session = Depends(obtenir_session),
 ) -> ReponseOcr:
     """Lit une pièce justificative et en extrait les champs utiles.
@@ -129,14 +170,13 @@ def extraire_document(
     """
     exiger("ocr")
 
-    if not Path(requete.chemin_fichier).is_file():
-        raise HTTPException(status_code=400, detail="Fichier introuvable")
+    fichier = resoudre_document(request.chemin_fichier)
 
     try:
         import easyocr
 
         lecteur = easyocr.Reader(["fr"], gpu=False)
-        lignes = lecteur.readtext(requete.chemin_fichier, detail=1)
+        lignes = lecteur.readtext(str(fichier), detail=1)
 
         # En dessous de 0,4 de confiance, le texte lu est trop incertain pour
         # être exploitable.
@@ -146,13 +186,13 @@ def extraire_document(
 
         donnees = {
             "lignes_brutes": textes,
-            "champs_attendus": CHAMPS_ATTENDUS.get(requete.type_document, []),
+            "champs_attendus": CHAMPS_ATTENDUS.get(request.type_document, []),
         }
 
         session.add(ExtractionOcr(
-            client_id=requete.client_id,
-            document_id=requete.document_id,
-            type_document=requete.type_document,
+            client_id=request.client_id,
+            document_id=request.document_id,
+            type_document=request.type_document,
             donnees_extraites=donnees,
             score_confiance=round(score_moyen, 4),
         ))
@@ -181,7 +221,7 @@ def extraire_document(
 
 @routeur.post("/verifier-authenticite", response_model=ReponseAuthenticite)
 def verifier_authenticite(
-    requete: RequeteAuthenticite,
+    request: RequestAuthenticite,
     session: Session = Depends(obtenir_session),
 ) -> ReponseAuthenticite:
     """Recherche les traces d'une retouche sur une pièce justificative.
@@ -191,9 +231,7 @@ def verifier_authenticite(
     """
     exiger("vision")
 
-    chemin = Path(requete.chemin_fichier)
-    if not chemin.is_file():
-        raise HTTPException(status_code=400, detail="Fichier introuvable")
+    chemin = resoudre_document(request.chemin_fichier)
 
     try:
         import cv2
@@ -242,7 +280,7 @@ def verifier_authenticite(
             resultat, message = "faux", "Ce document présente de fortes anomalies. Exigez l'original."
 
         session.add(DetectionFauxDocument(
-            document_id=requete.document_id,
+            document_id=request.document_id,
             score_authenticite=round(score, 4),
             indicateurs=indicateurs,
             resultat=resultat,

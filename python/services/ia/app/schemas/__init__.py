@@ -4,33 +4,35 @@ Séparés des modèles SQLAlchemy : ce qui circule sur le réseau n'a pas à
 refléter la structure des tables.
 """
 
-from .garanties import RequeteEstimation, ReponseEstimation
+from .garanties import RequestEstimation, ReponseEstimation
 from .identite import (
-    ReponseAuthenticite, ReponseComparaisonVisages, ReponseOcr,
-    RequeteAuthenticite, RequeteComparaisonVisages, RequeteOcr,
+    ReponseAuthenticite, ReponseComparaisonVisages, ReponseOcr, ReponseVivacite,
+    RequestAuthenticite, RequestComparaisonVisages, RequestOcr, RequestVivacite,
 )
 from .pilotage import RecommandationSortie, ReponsePrevision, ReponseRapport
 from .scoring import (
     AlerteFraudeSortie, ReponseAnalyseTransaction, ReponseScoreCredit,
-    RequeteAnalyseTransaction, RequeteScoreCredit,
+    RequestAnalyseTransaction, RequestScoreCredit,
 )
 
 __all__ = [
     # identité
-    "RequeteComparaisonVisages",
+    "RequestComparaisonVisages",
     "ReponseComparaisonVisages",
-    "RequeteOcr",
+    "RequestOcr",
     "ReponseOcr",
-    "RequeteAuthenticite",
+    "RequestAuthenticite",
     "ReponseAuthenticite",
+    "RequestVivacite",
+    "ReponseVivacite",
     # scoring
-    "RequeteScoreCredit",
+    "RequestScoreCredit",
     "ReponseScoreCredit",
-    "RequeteAnalyseTransaction",
+    "RequestAnalyseTransaction",
     "ReponseAnalyseTransaction",
     "AlerteFraudeSortie",
     # garanties
-    "RequeteEstimation",
+    "RequestEstimation",
     "ReponseEstimation",
     # pilotage
     "ReponsePrevision",

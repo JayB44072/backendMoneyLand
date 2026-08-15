@@ -150,8 +150,8 @@ func TestComiteCompetent(t *testing.T) {
 	}{
 		{1, organisation.ComiteAgence},
 		{500_000, organisation.ComiteAgence},
-		{seuil, organisation.ComiteAgence},          // pile au seuil : agence
-		{seuil + 1, organisation.ComiteGeneral},     // juste au-dessus : général
+		{seuil, organisation.ComiteAgence},      // pile au seuil : agence
+		{seuil + 1, organisation.ComiteGeneral}, // juste au-dessus : général
 		{10_000_000, organisation.ComiteGeneral},
 	}
 

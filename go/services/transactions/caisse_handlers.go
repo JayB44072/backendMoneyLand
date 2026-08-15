@@ -14,7 +14,7 @@ import (
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 // ─── État de ma caisse ───────────────────────────────────────────────────────
@@ -26,12 +26,12 @@ func (s *Serveur) maCaisse(c *gin.Context) {
 	var caisse Caisse
 	err := s.db.Where("caissiere_id = ? AND active = true", claims.UtilisateurID).First(&caisse).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		reponse.Introuvable(c,
+		response.Introuvable(c,
 			"Aucune caisse ne vous est attribuée. Contactez votre chef d'agence.")
 		return
 	}
 	if err != nil {
-		reponse.Interne(c, err, "maCaisse/lookup")
+		response.Interne(c, err, "maCaisse/lookup")
 		return
 	}
 
@@ -40,15 +40,15 @@ func (s *Serveur) maCaisse(c *gin.Context) {
 		First(&session).Error
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		reponse.OK(c, EtatCaisse{Caisse: caisse, Session: nil, DoitOuvrir: true})
+		response.OK(c, EtatCaisse{Caisse: caisse, Session: nil, DoitOuvrir: true})
 		return
 	}
 	if err != nil {
-		reponse.Interne(c, err, "maCaisse/session")
+		response.Interne(c, err, "maCaisse/session")
 		return
 	}
 
-	reponse.OK(c, EtatCaisse{
+	response.OK(c, EtatCaisse{
 		Caisse:         caisse,
 		Session:        &session,
 		SoldeTheorique: session.SoldeTheorique(),
@@ -67,11 +67,11 @@ func (s *Serveur) ouvrirCaisse(c *gin.Context) {
 
 	var req requeteOuvertureCaisse
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Déclarez le fond de caisse", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Déclarez le fond de caisse", "CHAMPS_MANQUANTS")
 		return
 	}
 	if req.FondDeCaisse < 0 {
-		reponse.Invalide(c, "Le fond de caisse ne peut pas être négatif", "MONTANT_INVALIDE")
+		response.Invalide(c, "Le fond de caisse ne peut pas être négatif", "MONTANT_INVALIDE")
 		return
 	}
 
@@ -131,7 +131,7 @@ func (s *Serveur) ouvrirCaisse(c *gin.Context) {
 		return
 	}
 
-	reponse.Cree(c, session)
+	response.Cree(c, session)
 }
 
 // ─── Arrêté ──────────────────────────────────────────────────────────────────
@@ -150,11 +150,11 @@ func (s *Serveur) arreterCaisse(c *gin.Context) {
 
 	var req requeteArreteCaisse
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Indiquez le montant compté en caisse", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Indiquez le montant compté en caisse", "CHAMPS_MANQUANTS")
 		return
 	}
 	if req.MontantCompte < 0 {
-		reponse.Invalide(c, "Le montant compté ne peut pas être négatif", "MONTANT_INVALIDE")
+		response.Invalide(c, "Le montant compté ne peut pas être négatif", "MONTANT_INVALIDE")
 		return
 	}
 
@@ -249,7 +249,7 @@ func (s *Serveur) arreterCaisse(c *gin.Context) {
 		return
 	}
 
-	reponse.OK(c, session)
+	response.OK(c, session)
 }
 
 // ─── Contrôle par le chef d'agence ───────────────────────────────────────────
@@ -265,11 +265,11 @@ func (s *Serveur) sessionsAControler(c *gin.Context) {
 
 	var sessions []SessionCaisse
 	if err := q.Order("arretee_le DESC").Limit(100).Find(&sessions).Error; err != nil {
-		reponse.Interne(c, err, "sessionsAControler")
+		response.Interne(c, err, "sessionsAControler")
 		return
 	}
 
-	reponse.OK(c, s.enrichirSessions(sessions))
+	response.OK(c, s.enrichirSessions(sessions))
 }
 
 // historiqueCaisses donne les sessions passées.
@@ -283,7 +283,7 @@ func (s *Serveur) historiqueCaisses(c *gin.Context) {
 	if caissiere := c.Query("caissiereId"); caissiere != "" {
 		id, err := uuid.Parse(caissiere)
 		if err != nil {
-			reponse.Invalide(c, "Identifiant de caissière invalide", "ID_INVALIDE")
+			response.Invalide(c, "Identifiant de caissière invalide", "ID_INVALIDE")
 			return
 		}
 		q = q.Where("caissiere_id = ?", id)
@@ -302,11 +302,11 @@ func (s *Serveur) historiqueCaisses(c *gin.Context) {
 
 	var sessions []SessionCaisse
 	if err := q.Order("ouverte_le DESC").Limit(limite).Find(&sessions).Error; err != nil {
-		reponse.Interne(c, err, "historiqueCaisses")
+		response.Interne(c, err, "historiqueCaisses")
 		return
 	}
 
-	reponse.OK(c, s.enrichirSessions(sessions))
+	response.OK(c, s.enrichirSessions(sessions))
 }
 
 type requeteValidationSession struct {
@@ -319,7 +319,7 @@ func (s *Serveur) validerSession(c *gin.Context) {
 
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
@@ -395,7 +395,7 @@ func (s *Serveur) validerSession(c *gin.Context) {
 		return
 	}
 
-	reponse.OK(c, session)
+	response.OK(c, session)
 }
 
 // ─── Administration des caisses ──────────────────────────────────────────────
@@ -411,13 +411,13 @@ func (s *Serveur) creerCaisse(c *gin.Context) {
 
 	var req requeteCreationCaisse
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le libellé et la caissière sont obligatoires", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Le libellé et la caissière sont obligatoires", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	caissiereID, err := uuid.Parse(req.CaissiereID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant de caissière invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant de caissière invalide", "ID_INVALIDE")
 		return
 	}
 
@@ -456,7 +456,7 @@ func (s *Serveur) creerCaisse(c *gin.Context) {
 		return
 	}
 
-	reponse.Cree(c, caisse)
+	response.Cree(c, caisse)
 }
 
 // listerCaisses donne les caisses de l'agence.
@@ -470,10 +470,10 @@ func (s *Serveur) listerCaisses(c *gin.Context) {
 
 	var caisses []Caisse
 	if err := q.Order("libelle").Find(&caisses).Error; err != nil {
-		reponse.Interne(c, err, "listerCaisses")
+		response.Interne(c, err, "listerCaisses")
 		return
 	}
-	reponse.OK(c, caisses)
+	response.OK(c, caisses)
 }
 
 // ─── Utilitaires ─────────────────────────────────────────────────────────────

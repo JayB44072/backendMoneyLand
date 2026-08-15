@@ -1,0 +1,5 @@
+gateway proxy error (http://127.0.0.1:8082/clients/recherche?q=&limite=100): connect ECONNREFUSED 127.0.0.1:8082
+gateway proxy error (http://127.0.0.1:8082/clients/recherche?q=&limite=100): connect ECONNREFUSED 127.0.0.1:8082
+gateway proxy error (http://127.0.0.1:8082/clients/recherche?q=&limite=100): connect ECONNREFUSED 127.0.0.1:8082
+gateway proxy error (http://127.0.0.1:8082/clients/recherche?q=&limite=100): connect ECONNREFUSED 127.0.0.1:8082
+gateway proxy error (http://127.0.0.1:8088/notifications?limite=1): connect ECONNREFUSED 127.0.0.1:8088

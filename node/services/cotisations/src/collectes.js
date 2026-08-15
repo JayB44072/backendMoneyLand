@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne, asyncHandler,
+  authentifier, exigerRole, valider, ok, cree, error, interne, asyncHandler,
 } from '../../../shared/middleware.js';
 import { ROLES, formaterFcfa, voitToutLeReseau } from '../../../shared/organisation.js';
 import { ErreurMetier } from './epargnes.js';
@@ -77,7 +77,7 @@ export function routesCollectes(prisma) {
   r.post('/plans-collecte', peutValider, valider(schemaPlan), asyncHandler(async (req, res) => {
     try {
       const plan = await prisma.planCollecte.create({
-        data: { ...req.donnees, montantJournalier: BigInt(req.donnees.montantJournalier), agenceCode: req.utilisateur.agenceCode },
+        data: { ...req.data, montantJournalier: BigInt(req.data.montantJournalier), agenceCode: req.utilisateur.agenceCode },
       });
       cree(res, plan);
     } catch (e) {
@@ -89,7 +89,7 @@ export function routesCollectes(prisma) {
 
   r.post('/collectes', exigerRole(ROLES.AGENT_COLLECTE, ROLES.CAISSIERE, ROLES.DIRECTEUR_AGENCE),
     valider(schemaCollecte), asyncHandler(async (req, res) => {
-      const { planId, montant: mnt, dateCollecte } = req.donnees;
+      const { planId, montant: mnt, dateCollecte } = req.data;
 
       try {
         const collecte = await prisma.$transaction(async (tx) => {
@@ -127,7 +127,7 @@ export function routesCollectes(prisma) {
 
         cree(res, collecte);
       } catch (e) {
-        if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+        if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
         interne(res, e, 'collectes/enregistrement');
       }
     }));
@@ -162,10 +162,10 @@ export function routesCollectes(prisma) {
 
   r.post('/collectes/validation', peutValider, valider(schemaValidation),
     asyncHandler(async (req, res) => {
-      const { collecteIds } = req.donnees;
+      const { collecteIds } = req.data;
 
       try {
-        const resultat = await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx) => {
           const collectes = await tx.collecte.findMany({ where: { id: { in: collecteIds } } });
 
           if (collectes.length !== collecteIds.length) {
@@ -196,12 +196,12 @@ export function routesCollectes(prisma) {
         });
 
         ok(res, {
-          ...resultat,
+          ...result,
           message: `${resultat.nombre} collecte(s) validée(s) pour ${formaterFcfa(resultat.montantTotal)}. ` +
             `Les montants sont crédités sur les comptes des clients.`,
         });
       } catch (e) {
-        if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+        if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
         interne(res, e, 'collectes/validation');
       }
     }));

@@ -107,6 +107,9 @@ model Notification {
   // Référence facultative vers l'objet concerné (compte, transaction…)
   cibleId String? @map("cible_id") @db.Uuid
 
+  // Route applicative ouverte au clic (ex. « /clients/<id> »).
+  lien String? @db.VarChar(200)
+
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([utilisateurId, lu])

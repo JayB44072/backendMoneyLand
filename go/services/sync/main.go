@@ -45,8 +45,13 @@ func main() {
 		urlSiege = "http://localhost:8085"
 	}
 
+	// Les deux sens de la consolidation : l'agence pousse vers le siège, le
+	// siège applique ce qu'il reçoit. Chaque poste n'en active qu'un.
 	pousseur := NouveauPousseur(db, agenceLocale, urlSiege, estSiege)
 	pousseur.Demarrer()
+
+	applicateur := NouvelApplicateur(db, agenceLocale, estSiege)
+	applicateur.Demarrer()
 
 	if os.Getenv("MYMOFI_ENV") == "production" {
 		gin.SetMode(gin.ReleaseMode)

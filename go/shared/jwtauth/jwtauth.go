@@ -14,11 +14,20 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
-// DureeJeton : une journée de travail en agence.
-const DureeJeton = 12 * time.Hour
+// DureeJeton : durée de vie du jeton d'accès.
+//
+// Trente minutes, et non une journée : un jeton volé sur un poste de guichet
+// ou dans le stockage d'un téléphone ne doit pas ouvrir les comptes des
+// sociétaires jusqu'au soir. La session, elle, tient la journée grâce au jeton
+// de rafraîchissement — l'agent ne se reconnecte pas toutes les demi-heures.
+const DureeJeton = 30 * time.Minute
+
+// DureeRafraichissement borne la session complète : une journée de travail.
+// Au-delà, il faut ressaisir son mot de passe ou son code PIN.
+const DureeRafraichissement = 12 * time.Hour
 
 // Claims transporte l'identité vérifiée de l'appelant. Le code agence vient
 // d'ici et JAMAIS du corps de la requête : sinon un poste compromis pourrait
@@ -96,14 +105,14 @@ func Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		entete := c.GetHeader("Authorization")
 		if entete == "" || !strings.HasPrefix(entete, "Bearer ") {
-			reponse.Erreur(c, 401, "Authentification requise", "NON_AUTHENTIFIE")
+			response.Erreur(c, 401, "Authentification requise", "NON_AUTHENTIFIE")
 			c.Abort()
 			return
 		}
 
 		claims, err := Verifier(strings.TrimPrefix(entete, "Bearer "))
 		if err != nil {
-			reponse.Erreur(c, 401, "Session expirée, veuillez vous reconnecter", "SESSION_EXPIREE")
+			response.Erreur(c, 401, "Session expirée, veuillez vous reconnecter", "SESSION_EXPIREE")
 			c.Abort()
 			return
 		}
@@ -136,7 +145,7 @@ func ExigerRole(roles ...organisation.Role) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		claims := ClaimsDe(c)
 		if claims == nil || !autorises[claims.Role] {
-			reponse.Erreur(c, 403, "Action non autorisée pour votre rôle", "NON_AUTORISE")
+			response.Erreur(c, 403, "Action non autorisée pour votre rôle", "NON_AUTORISE")
 			c.Abort()
 			return
 		}

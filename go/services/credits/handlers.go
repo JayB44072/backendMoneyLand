@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +16,7 @@ import (
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 type Serveur struct {
@@ -48,25 +50,25 @@ func (s *Serveur) soumettreDemande(c *gin.Context) {
 
 	var req requeteDemande
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Client, type de crédit, montant et durée sont obligatoires", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Client, type de crédit, montant et durée sont obligatoires", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	clientID, err := uuid.Parse(req.ClientID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
 		return
 	}
 
 	if !organisation.TypeCreditValide(req.TypeCredit) {
-		reponse.Invalide(c, "Le type de crédit demandé n'existe pas", "TYPE_CREDIT_INVALIDE")
+		response.Invalide(c, "Le type de crédit demandé n'existe pas", "TYPE_CREDIT_INVALIDE")
 		return
 	}
 	typeCredit := organisation.TypeCredit(req.TypeCredit)
 
 	plafond := organisation.PlafondCredit[typeCredit]
 	if req.MontantDemande > plafond {
-		reponse.Invalide(c,
+		response.Invalide(c,
 			"Le plafond pour un crédit "+string(typeCredit)+" est de "+formaterFcfa(plafond),
 			"PLAFOND_DEPASSE")
 		return
@@ -80,7 +82,7 @@ func (s *Serveur) soumettreDemande(c *gin.Context) {
 			[]StatutDemande{DemandeSoumise, DemandeEnAnalyse, DemandeEnComiteAgence, DemandeEnComiteGeneral}).
 		Count(&enCours)
 	if enCours > 0 {
-		reponse.Invalide(c,
+		response.Invalide(c,
 			"Ce client a déjà une demande de ce type en cours d'examen", "DEMANDE_EN_COURS")
 		return
 	}
@@ -131,11 +133,11 @@ func (s *Serveur) soumettreDemande(c *gin.Context) {
 			audit.OpInsert, demande.ID, demande)
 	})
 	if err != nil {
-		reponse.Interne(c, err, "soumettreDemande")
+		response.Interne(c, err, "soumettreDemande")
 		return
 	}
 
-	reponse.Cree(c, demande)
+	response.Cree(c, demande)
 }
 
 // ─── Consultation des demandes ──────────────────────────────────────────────
@@ -157,7 +159,7 @@ func (s *Serveur) listerDemandes(c *gin.Context) {
 	if clientID := c.Query("clientId"); clientID != "" {
 		id, err := uuid.Parse(clientID)
 		if err != nil {
-			reponse.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
+			response.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
 			return
 		}
 		q = q.Where("client_id = ?", id)
@@ -165,29 +167,29 @@ func (s *Serveur) listerDemandes(c *gin.Context) {
 
 	var demandes []DemandeCredit
 	if err := q.Order("created_at DESC").Limit(200).Find(&demandes).Error; err != nil {
-		reponse.Interne(c, err, "listerDemandes")
+		response.Interne(c, err, "listerDemandes")
 		return
 	}
-	reponse.OK(c, demandes)
+	response.OK(c, demandes)
 }
 
 func (s *Serveur) detailDemande(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var demande DemandeCredit
 	if err := s.db.First(&demande, "id = ?", id).Error; err != nil {
-		reponse.Introuvable(c, "Demande introuvable")
+		response.Introuvable(c, "Demande introuvable")
 		return
 	}
 
 	var votes []VoteComite
 	s.db.Where("demande_id = ?", id).Order("created_at").Find(&votes)
 
-	reponse.OK(c, DetailDemande{Demande: demande, Votes: votes})
+	response.OK(c, DetailDemande{Demande: demande, Votes: votes})
 }
 
 // ─── Vote du comité ─────────────────────────────────────────────────────────
@@ -203,17 +205,17 @@ func (s *Serveur) voter(c *gin.Context) {
 
 	demandeID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var req requeteVote
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le vote doit être « pour », « contre » ou « abstention »", "VOTE_INVALIDE")
+		response.Invalide(c, "Le vote doit être « pour », « contre » ou « abstention »", "VOTE_INVALIDE")
 		return
 	}
 	if req.Vote == string(VoteContre) && strings.TrimSpace(req.Commentaire) == "" {
-		reponse.Invalide(c, "Un commentaire est obligatoire pour voter contre", "COMMENTAIRE_REQUIS")
+		response.Invalide(c, "Un commentaire est obligatoire pour voter contre", "COMMENTAIRE_REQUIS")
 		return
 	}
 
@@ -351,7 +353,7 @@ func (s *Serveur) voter(c *gin.Context) {
 		return
 	}
 
-	reponse.OK(c, demande)
+	response.OK(c, demande)
 }
 
 // ─── Crédits en cours ───────────────────────────────────────────────────────
@@ -367,7 +369,7 @@ func (s *Serveur) listerCredits(c *gin.Context) {
 	if clientID := c.Query("clientId"); clientID != "" {
 		id, err := uuid.Parse(clientID)
 		if err != nil {
-			reponse.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
+			response.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
 			return
 		}
 		q = q.Where("client_id = ?", id)
@@ -375,25 +377,25 @@ func (s *Serveur) listerCredits(c *gin.Context) {
 
 	var credits []Credit
 	if err := q.Order("created_at DESC").Limit(200).Find(&credits).Error; err != nil {
-		reponse.Interne(c, err, "listerCredits")
+		response.Interne(c, err, "listerCredits")
 		return
 	}
-	reponse.OK(c, credits)
+	response.OK(c, credits)
 }
 
 func (s *Serveur) echeancier(c *gin.Context) {
 	creditID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var echeances []Echeance
 	if err := s.db.Where("credit_id = ?", creditID).Order("numero").Find(&echeances).Error; err != nil {
-		reponse.Interne(c, err, "echeancier")
+		response.Interne(c, err, "echeancier")
 		return
 	}
-	reponse.OK(c, echeances)
+	response.OK(c, echeances)
 }
 
 // ─── Remboursement ──────────────────────────────────────────────────────────
@@ -408,19 +410,19 @@ func (s *Serveur) enregistrerRemboursement(c *gin.Context) {
 
 	creditID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var req requeteRemboursement
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "L'échéance et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "L'échéance et un montant supérieur à zéro sont requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
 	echeanceID, err := uuid.Parse(req.EcheanceID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant d'échéance invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant d'échéance invalide", "ID_INVALIDE")
 		return
 	}
 
@@ -496,7 +498,7 @@ func (s *Serveur) enregistrerRemboursement(c *gin.Context) {
 		return
 	}
 
-	reponse.OK(c, echeance)
+	response.OK(c, echeance)
 }
 
 // ─── Simulation (avant soumission) ──────────────────────────────────────────
@@ -504,26 +506,26 @@ func (s *Serveur) enregistrerRemboursement(c *gin.Context) {
 func (s *Serveur) simuler(c *gin.Context) {
 	typeCredit := c.Query("typeCredit")
 	if !organisation.TypeCreditValide(typeCredit) {
-		reponse.Invalide(c, "Le type de crédit demandé n'existe pas", "TYPE_CREDIT_INVALIDE")
+		response.Invalide(c, "Le type de crédit demandé n'existe pas", "TYPE_CREDIT_INVALIDE")
 		return
 	}
 
 	montant, err := strconv.ParseInt(c.Query("montant"), 10, 64)
 	if err != nil || montant <= 0 {
-		reponse.Invalide(c, "Le montant doit être un nombre supérieur à zéro", "MONTANT_INVALIDE")
+		response.Invalide(c, "Le montant doit être un nombre supérieur à zéro", "MONTANT_INVALIDE")
 		return
 	}
 
 	duree, err := strconv.Atoi(c.Query("dureeMois"))
 	if err != nil || duree <= 0 || duree > 120 {
-		reponse.Invalide(c, "La durée doit être comprise entre 1 et 120 mois", "DUREE_INVALIDE")
+		response.Invalide(c, "La durée doit être comprise entre 1 et 120 mois", "DUREE_INVALIDE")
 		return
 	}
 
 	t := organisation.TypeCredit(typeCredit)
 	plafond := organisation.PlafondCredit[t]
 	if montant > plafond {
-		reponse.Invalide(c,
+		response.Invalide(c,
 			"Le plafond pour un crédit "+typeCredit+" est de "+formaterFcfa(plafond),
 			"PLAFOND_DEPASSE")
 		return
@@ -532,7 +534,7 @@ func (s *Serveur) simuler(c *gin.Context) {
 	taux := tauxPour(t)
 	plan := CalculerPlan(montant, taux, duree, time.Now())
 
-	reponse.OK(c, gin.H{
+	response.OK(c, gin.H{
 		"montant":          montant,
 		"tauxInteret":      taux,
 		"dureeMois":        duree,
@@ -551,15 +553,29 @@ type requeteScoreIa struct {
 }
 
 func (s *Serveur) majScoreIa(c *gin.Context) {
+	// Route interne : elle écrit le score que le comité verra à l'écran. Sans
+	// ce contrôle, n'importe qui sur le réseau de l'agence pourrait l'appeler
+	// en visant le port du service, la Gateway ne protégeant que sa propre
+	// façade.
+	attendu := os.Getenv("INTERNE_SECRET")
+	if attendu == "" {
+		attendu = "mymofi-interne-dev"
+	}
+	if c.GetHeader("X-Interne-Secret") != attendu {
+		response.Erreur(c, http.StatusForbidden,
+			"Cette route est réservée aux services internes.", "ACCES_REFUSE")
+		return
+	}
+
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		reponse.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
 	}
 
 	var req requeteScoreIa
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Le score est requis", "CHAMPS_MANQUANTS")
+		response.Invalide(c, "Le score est requis", "CHAMPS_MANQUANTS")
 		return
 	}
 
@@ -568,11 +584,11 @@ func (s *Serveur) majScoreIa(c *gin.Context) {
 		"recommandation_ia": optionnel(req.RecommandationIa),
 	}).Error
 	if err != nil {
-		reponse.Interne(c, err, "majScoreIa")
+		response.Interne(c, err, "majScoreIa")
 		return
 	}
 
-	reponse.OK(c, gin.H{"message": "Score enregistré"})
+	response.OK(c, gin.H{"message": "Score enregistré"})
 }
 
 // ─── Erreurs et utilitaires ─────────────────────────────────────────────────
@@ -588,10 +604,10 @@ func (e errMetier) Error() string { return e.message }
 func repondreErreur(c *gin.Context, err error, contexte string) {
 	var e errMetier
 	if errors.As(err, &e) {
-		reponse.Erreur(c, e.statut, e.message, e.code)
+		response.Erreur(c, e.statut, e.message, e.code)
 		return
 	}
-	reponse.Interne(c, err, contexte)
+	response.Interne(c, err, contexte)
 }
 
 func optionnel(v string) *string {

@@ -38,7 +38,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 // EnTeteCle est l'en-tête HTTP portant la clé d'idempotence.
@@ -62,35 +62,39 @@ const (
 	Echouee Statut = "echouee"
 )
 
-// Cle enregistre une intention d'opération et son issue.
-type Cle struct {
+// Key enregistre une intention d'opération et son issue.
+//
+// Les tags `column:` sont explicites et conservent les noms français d'origine :
+// le schéma de `sync.cles_idempotence` contient des données réelles, et GORM
+// déduirait sinon un nom de colonne anglais qui n'existe pas en base.
+type Key struct {
 	// Clé fournie par l'application. Combinée à l'utilisateur : deux agents
 	// peuvent générer la même chaîne sans interférer.
-	Valeur        string    `gorm:"size:100;primaryKey" json:"valeur"`
+	Value         string    `gorm:"column:valeur;size:100;primaryKey" json:"valeur"`
 	UtilisateurID uuid.UUID `gorm:"type:uuid;primaryKey" json:"utilisateurId"`
 
 	// Chemin et empreinte du corps : une même clé réutilisée pour une autre
 	// opération est une erreur d'application, pas une reprise.
-	Chemin    string `gorm:"size:200;not null" json:"chemin"`
+	Path      string `gorm:"column:chemin;size:200;not null" json:"chemin"`
 	Empreinte string `gorm:"size:64;not null" json:"-"`
 
 	Statut Statut `gorm:"size:20;not null;default:'en_cours';index" json:"statut"`
 
 	// Réponse d'origine, rejouée à l'identique.
 	CodeHttp int             `gorm:"not null;default:0" json:"codeHttp"`
-	Reponse  json.RawMessage `gorm:"type:jsonb" json:"-"`
+	Response json.RawMessage `gorm:"column:reponse;type:jsonb" json:"-"`
 
-	AgenceCode string    `gorm:"size:20;not null" json:"agenceCode"`
-	CreatedAt  time.Time `gorm:"index" json:"createdAt"`
+	AgenceCode string     `gorm:"size:20;not null" json:"agenceCode"`
+	CreatedAt  time.Time  `gorm:"index" json:"createdAt"`
 	TermineeLe *time.Time `json:"termineeLe"`
 }
 
-func (Cle) TableName() string { return "sync.cles_idempotence" }
+func (Key) TableName() string { return "sync.cles_idempotence" }
 
 // Migrer crée la table. Appelé au démarrage de chaque service qui protège des
 // écritures.
 func Migrer(db *gorm.DB) error {
-	return db.AutoMigrate(&Cle{})
+	return db.AutoMigrate(&Key{})
 }
 
 // ─── Middleware ──────────────────────────────────────────────────────────────
@@ -116,7 +120,7 @@ func Middleware(db *gorm.DB, identiteDe func(*gin.Context) Identite) gin.Handler
 		}
 
 		if len(valeur) > 100 {
-			reponse.Invalide(c, "Clé d'idempotence trop longue", "CLE_INVALIDE")
+			response.Invalide(c, "Clé d'idempotence trop longue", "CLE_INVALIDE")
 			c.Abort()
 			return
 		}
@@ -127,13 +131,13 @@ func Middleware(db *gorm.DB, identiteDe func(*gin.Context) Identite) gin.Handler
 			return
 		}
 
-		corps := lireCorps(c)
-		empreinte := empreinteDe(corps)
+		body := lireCorps(c)
+		empreinte := empreinteDe(body)
 
-		cle := Cle{
-			Valeur:        valeur,
+		cle := Key{
+			Value:         valeur,
 			UtilisateurID: identite.UtilisateurID,
-			Chemin:        c.Request.URL.Path,
+			Path:          c.Request.URL.Path,
 			Empreinte:     empreinte,
 			Statut:        EnCours,
 			AgenceCode:    identite.AgenceCode,
@@ -144,7 +148,7 @@ func Middleware(db *gorm.DB, identiteDe func(*gin.Context) Identite) gin.Handler
 		// entre deux tentatives simultanées, pas une lecture suivie d'un test.
 		res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&cle)
 		if res.Error != nil {
-			reponse.Interne(c, res.Error, "idempotence/reservation")
+			response.Interne(c, res.Error, "idempotence/reservation")
 			c.Abort()
 			return
 		}
@@ -178,12 +182,12 @@ func traiterEtEnregistrer(c *gin.Context, db *gorm.DB, valeur string, utilisateu
 	// est libérée pour que l'agent puisse réessayer.
 	if capteur.code >= 200 && capteur.code < 300 {
 		maj["statut"] = Terminee
-		maj["reponse"] = json.RawMessage(capteur.corps)
+		maj["reponse"] = json.RawMessage(capteur.body)
 	} else {
 		maj["statut"] = Echouee
 	}
 
-	if err := db.Model(&Cle{}).
+	if err := db.Model(&Key{}).
 		Where("valeur = ? AND utilisateur_id = ?", valeur, utilisateur).
 		Updates(maj).Error; err != nil {
 		// L'opération métier a réussi : on ne la remet pas en cause pour un
@@ -196,25 +200,25 @@ func traiterEtEnregistrer(c *gin.Context, db *gorm.DB, valeur string, utilisateu
 func rejouer(c *gin.Context, db *gorm.DB, valeur string, utilisateur uuid.UUID, empreinte string) {
 	defer c.Abort()
 
-	var existante Cle
+	var existante Key
 	err := db.Where("valeur = ? AND utilisateur_id = ?", valeur, utilisateur).First(&existante).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// Course extrêmement improbable : la clé a été purgée entre
 			// l'insertion refusée et cette lecture. On demande un nouvel essai.
-			reponse.Erreur(c, http.StatusConflict,
+			response.Erreur(c, http.StatusConflict,
 				"Opération en cours de traitement. Réessayez dans un instant.",
 				"OPERATION_EN_COURS")
 			return
 		}
-		reponse.Interne(c, err, "idempotence/relecture")
+		response.Interne(c, err, "idempotence/relecture")
 		return
 	}
 
 	// Même clé, corps différent : l'application réutilise une clé pour une
 	// autre opération. C'est un bug côté client, pas une reprise.
-	if existante.Empreinte != empreinte || existante.Chemin != c.Request.URL.Path {
-		reponse.Erreur(c, http.StatusUnprocessableEntity,
+	if existante.Empreinte != empreinte || existante.Path != c.Request.URL.Path {
+		response.Erreur(c, http.StatusUnprocessableEntity,
 			"Cette clé d'idempotence a déjà servi pour une opération différente.",
 			"CLE_REUTILISEE")
 		return
@@ -225,22 +229,22 @@ func rejouer(c *gin.Context, db *gorm.DB, valeur string, utilisateur uuid.UUID, 
 		// Reprise réussie : l'agent reçoit exactement la réponse initiale,
 		// avec sa référence de transaction. Rien n'est réexécuté.
 		c.Header("Idempotency-Replayed", "true")
-		c.Data(existante.CodeHttp, "application/json; charset=utf-8", existante.Reponse)
+		c.Data(existante.CodeHttp, "application/json; charset=utf-8", existante.Response)
 
 	case Echouee:
 		// La tentative précédente a échoué : on repart proprement.
-		if err := db.Model(&Cle{}).
+		if err := db.Model(&Key{}).
 			Where("valeur = ? AND utilisateur_id = ?", valeur, utilisateur).
 			Update("statut", EnCours).Error; err != nil {
-			reponse.Interne(c, err, "idempotence/reprise")
+			response.Interne(c, err, "idempotence/reprise")
 			return
 		}
-		reponse.Erreur(c, http.StatusConflict,
+		response.Erreur(c, http.StatusConflict,
 			"La tentative précédente a échoué. Relancez l'opération.",
 			"REPRISE_POSSIBLE")
 
 	default: // EnCours
-		reponse.Erreur(c, http.StatusConflict,
+		response.Erreur(c, http.StatusConflict,
 			"Cette opération est déjà en cours de traitement. Patientez avant de réessayer.",
 			"OPERATION_EN_COURS")
 	}
@@ -254,13 +258,13 @@ func rejouer(c *gin.Context, db *gorm.DB, valeur string, utilisateur uuid.UUID, 
 // traitement. Passé un délai large, on la libère pour ne pas bloquer
 // indéfiniment un agent.
 func Purger(db *gorm.DB) (supprimees int64, debloquees int64, err error) {
-	res := db.Where("created_at < ?", time.Now().Add(-DureeRetention)).Delete(&Cle{})
+	res := db.Where("created_at < ?", time.Now().Add(-DureeRetention)).Delete(&Key{})
 	if res.Error != nil {
 		return 0, 0, res.Error
 	}
 	supprimees = res.RowsAffected
 
-	res = db.Model(&Cle{}).
+	res = db.Model(&Key{}).
 		Where("statut = ? AND created_at < ?", EnCours, time.Now().Add(-15*time.Minute)).
 		Update("statut", Echouee)
 	if res.Error != nil {

@@ -37,6 +37,11 @@ type Notification struct {
 	Message       string     `json:"message"`
 	Type          Type       `json:"type,omitempty"`
 	CibleID       *uuid.UUID `json:"cibleId,omitempty"`
+
+	// Route ouverte au clic, côté desktop comme mobile (ex. « /clients/<id> »).
+	// Une notification qui annonce une décision sans y mener oblige son
+	// destinataire à retrouver la fiche à la main.
+	Lien string `json:"lien,omitempty"`
 }
 
 var client = &http.Client{Timeout: 5 * time.Second}
@@ -60,14 +65,14 @@ func secretInterne() string {
 // paie jamais la latence réseau ni les pannes du service de notifications.
 func Envoyer(n Notification) {
 	go func() {
-		corps, err := json.Marshal(n)
+		body, err := json.Marshal(n)
 		if err != nil {
 			log.Printf("notification: marshal failed: %v", err)
 			return
 		}
 
 		req, err := http.NewRequest(http.MethodPost,
-			urlConfig()+"/notifications/interne", bytes.NewReader(corps))
+			urlConfig()+"/notifications/interne", bytes.NewReader(body))
 		if err != nil {
 			log.Printf("notification: request build failed: %v", err)
 			return

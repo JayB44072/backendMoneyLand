@@ -59,24 +59,24 @@ type SessionCaisse struct {
 	// Espèces présentes à l'ouverture, déclarées par la caissière.
 	FondDeCaisse int64 `gorm:"not null" json:"fondDeCaisse"`
 
-	TotalEncaisse int64 `gorm:"not null;default:0" json:"totalEncaisse"`
-	TotalDecaisse int64 `gorm:"not null;default:0" json:"totalDecaisse"`
-	NombreDepots  int   `gorm:"not null;default:0" json:"nombreDepots"`
-	NombreRetraits int  `gorm:"not null;default:0" json:"nombreRetraits"`
+	TotalEncaisse  int64 `gorm:"not null;default:0" json:"totalEncaisse"`
+	TotalDecaisse  int64 `gorm:"not null;default:0" json:"totalDecaisse"`
+	NombreDepots   int   `gorm:"not null;default:0" json:"nombreDepots"`
+	NombreRetraits int   `gorm:"not null;default:0" json:"nombreRetraits"`
 
 	// Renseignés à l'arrêté.
-	MontantCompte *int64 `json:"montantCompte"`
-	Ecart         *int64 `json:"ecart"`
+	MontantCompte *int64  `json:"montantCompte"`
+	Ecart         *int64  `json:"ecart"`
 	Justification *string `gorm:"type:text" json:"justification"`
 
-	Statut   StatutSession `gorm:"size:20;not null;default:'ouverte';index" json:"statut"`
-	OuverteLe time.Time    `gorm:"not null" json:"ouverteLe"`
-	ArreteeLe *time.Time   `json:"arreteeLe"`
+	Statut    StatutSession `gorm:"size:20;not null;default:'ouverte';index" json:"statut"`
+	OuverteLe time.Time     `gorm:"not null" json:"ouverteLe"`
+	ArreteeLe *time.Time    `json:"arreteeLe"`
 
 	// Contrôle du chef d'agence.
-	ValideePar *uuid.UUID `gorm:"type:uuid" json:"valideePar"`
-	ValideeLe  *time.Time `json:"valideeLe"`
-	Observation *string   `gorm:"type:text" json:"observation"`
+	ValideePar  *uuid.UUID `gorm:"type:uuid" json:"valideePar"`
+	ValideeLe   *time.Time `json:"valideeLe"`
+	Observation *string    `gorm:"type:text" json:"observation"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

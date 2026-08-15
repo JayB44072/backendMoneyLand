@@ -7,10 +7,15 @@ from sqlalchemy.orm import Session
 
 from ..database import obtenir_session
 from ..modeles import EstimationGarantie
-from ..schemas import ReponseEstimation, RequeteEstimation
+from ..schemas import ReponseEstimation, RequestEstimation
+from ..securite import exiger_appel_interne
 from ..utils import fcfa
 
-routeur = APIRouter(prefix="/ia", tags=["garanties"])
+routeur = APIRouter(
+    prefix="/ia",
+    tags=["garanties"],
+    dependencies=[Depends(exiger_appel_interne)],
+)
 
 
 # Valeurs de référence du marché camerounais, en FCFA.
@@ -35,7 +40,7 @@ COEFFICIENT_ETAT = {
 
 @routeur.post("/estimer-garantie", response_model=ReponseEstimation)
 def estimer_garantie(
-    requete: RequeteEstimation,
+    request: RequestEstimation,
     session: Session = Depends(obtenir_session),
 ) -> ReponseEstimation:
     """Donne un ordre de grandeur de la valeur d'un bien.
@@ -44,7 +49,7 @@ def estimer_garantie(
     l'agent reste celle qui engage l'établissement. La fourchette s'élargit
     quand les informations fournies sont incomplètes.
     """
-    type_bien = requete.type_garantie.strip().lower()
+    type_bien = request.type_garantie.strip().lower()
     reference = REFERENCES.get(type_bien)
 
     if reference is None:
@@ -55,7 +60,7 @@ def estimer_garantie(
             score_confiance=0.0,
             methode="aucune",
             message=(
-                f"Aucune référence de marché pour « {requete.type_garantie} ». "
+                f"Aucune référence de marché pour « {request.type_garantie} ». "
                 "L'estimation doit être faite manuellement."
             ),
         )
@@ -66,8 +71,8 @@ def estimer_garantie(
 
     if "prix_m2" in reference:
         # Bien immobilier : la superficie fait tout.
-        if requete.superficie_m2:
-            valeur = reference["prix_m2"] * requete.superficie_m2
+        if request.superficie_m2:
+            valeur = reference["prix_m2"] * request.superficie_m2
             confiance += 0.4
             methode = "surface x prix au m2"
         else:
@@ -82,10 +87,10 @@ def estimer_garantie(
     else:
         # Bien mobilier : décote linéaire sur la durée de vie.
         valeur = float(reference["neuf"])
-        if requete.annee:
+        if request.annee:
             from datetime import datetime
 
-            age = max(0, datetime.now().year - requete.annee)
+            age = max(0, datetime.now().year - request.annee)
             duree_vie = reference["duree_vie_ans"]
             # Un bien amorti conserve 15 % de sa valeur : il reste revendable.
             decote = max(0.15, 1.0 - (age / duree_vie))
@@ -96,8 +101,8 @@ def estimer_garantie(
             methode = "valeur à neuf, année inconnue"
 
     # L'état constaté module l'estimation.
-    if requete.etat:
-        coefficient = COEFFICIENT_ETAT.get(requete.etat.strip().lower())
+    if request.etat:
+        coefficient = COEFFICIENT_ETAT.get(request.etat.strip().lower())
         if coefficient:
             valeur *= coefficient
             confiance += 0.2
@@ -111,7 +116,7 @@ def estimer_garantie(
     haute = int(valeur * (1 + marge * 0.6))
 
     session.add(EstimationGarantie(
-        garantie_id=requete.garantie_id,
+        garantie_id=request.garantie_id,
         valeur_estimee=int(valeur),
         fourchette_basse=basse,
         fourchette_haute=haute,

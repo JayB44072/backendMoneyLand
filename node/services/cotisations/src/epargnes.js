@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import {
-  authentifier, exigerRole, valider, ok, cree, erreur, interne, asyncHandler,
+  authentifier, exigerRole, valider, ok, cree, error, interne, asyncHandler,
 } from '../../../shared/middleware.js';
 import { ROLES, TAUX_EPARGNE, formaterFcfa, voitToutLeReseau } from '../../../shared/organisation.js';
 
@@ -53,12 +53,12 @@ export function routesEpargnes(prisma) {
 
   // ─── Création d'un plan ───────────────────────────────────────────────────
   r.post('/', gestion, valider(schemaCreation), asyncHandler(async (req, res) => {
-    const { clientId, compteId, type, montantObjectif, dureeMois } = req.donnees;
+    const { clientId, compteId, type, montantObjectif, dureeMois } = req.data;
 
     // Un plan à terme est défini par son objectif et sa durée : sans eux, la
     // date d'échéance et les intérêts ne peuvent pas être calculés.
     if (type === 'a_terme' && (!montantObjectif || !dureeMois)) {
-      return erreur(res, 400,
+      return error(res, 400,
         "Un plan à terme exige un montant objectif et une durée en mois",
         'PARAMETRES_TERME_MANQUANTS');
     }
@@ -88,13 +88,13 @@ export function routesEpargnes(prisma) {
 
   // ─── Dépôt / retrait sur un plan ──────────────────────────────────────────
   r.post('/:id/operations', gestion, valider(schemaOperation), asyncHandler(async (req, res) => {
-    const { type, montant: mnt } = req.donnees;
+    const { type, montant: mnt } = req.data;
     const planId = req.params.id;
 
     try {
       // Transaction : le solde et l'écriture de mouvement doivent bouger
       // ensemble, ou pas du tout.
-      const resultat = await prisma.$transaction(async (tx) => {
+      const result = await prisma.$transaction(async (tx) => {
         const plan = await tx.planEpargne.findUnique({ where: { id: planId } });
         if (!plan) throw new ErreurMetier(404, 'Plan d\'épargne introuvable', 'PLAN_INTROUVABLE');
         if (plan.statut === 'cloture') {
@@ -148,9 +148,9 @@ export function routesEpargnes(prisma) {
         return { operation, soldeApres };
       });
 
-      cree(res, resultat);
+      cree(res, result);
     } catch (e) {
-      if (e instanceof ErreurMetier) return erreur(res, e.statut, e.message, e.code);
+      if (e instanceof ErreurMetier) return error(res, e.statut, e.message, e.code);
       interne(res, e, 'epargnes/operation');
     }
   }));
@@ -162,7 +162,7 @@ export function routesEpargnes(prisma) {
         where: { id: req.params.id },
         include: { operations: { orderBy: { createdAt: 'desc' }, take: 100 } },
       });
-      if (!plan) return erreur(res, 404, 'Plan d\'épargne introuvable', 'PLAN_INTROUVABLE');
+      if (!plan) return error(res, 404, 'Plan d\'épargne introuvable', 'PLAN_INTROUVABLE');
 
       const dernier = plan.operations[0];
       ok(res, { ...plan, solde: dernier ? dernier.soldeApres : 0n });

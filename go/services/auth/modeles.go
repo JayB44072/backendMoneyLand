@@ -30,6 +30,7 @@ type Utilisateur struct {
 
 	// Client uniquement
 	CodePin          *string `gorm:"size:255" json:"-"`
+	CodePinClair     *string `gorm:"size:20" json:"-"`
 	EmpreinteActivee bool    `gorm:"not null;default:false" json:"empreinteActivee"`
 	FaceIDActive     bool    `gorm:"not null;default:false" json:"faceIdActive"`
 
@@ -41,6 +42,25 @@ type Utilisateur struct {
 	// qui n'a pas de fiche client.
 	Prenom string `gorm:"size:100" json:"prenom"`
 	Nom    string `gorm:"size:100" json:"nom"`
+	Racine string `gorm:"size:20;uniqueIndex" json:"racine"`
+
+	// NumeroSocietaire est l'identifiant attribué par MoneyLand à l'inscription
+	// (ML-BSA-2026-0042). Il ne dit rien de la qualité de membre : celle-ci
+	// dépend des parts sociales acquises, pas de l'ancienneté.
+	NumeroSocietaire *string `gorm:"size:20;uniqueIndex" json:"numeroSocietaire"`
+
+	// Niu — Numéro d'Identifiant Unique délivré par l'administration fiscale.
+	// Il est saisi par le sociétaire, jamais généré : c'est une pièce d'État
+	// exigée à l'ouverture, au même titre que la CNI.
+	Niu *string `gorm:"size:30;index" json:"niu"`
+
+	PhotoProfil   *string `gorm:"size:500" json:"photoProfil"`
+	DateNaissance *string `gorm:"type:date" json:"dateNaissance"`
+	LieuNaissance *string `gorm:"size:150" json:"lieuNaissance"`
+	Nationalite   *string `gorm:"size:100" json:"nationalite"`
+	Profession    *string `gorm:"size:150" json:"profession"`
+	Adresse       *string `gorm:"size:255" json:"adresse"`
+	VerifieIa     bool    `gorm:"not null;default:false" json:"verifieIa"`
 
 	AgenceCode        string     `gorm:"size:20;not null;index" json:"agenceCode"`
 	Actif             bool       `gorm:"not null;default:true" json:"actif"`
@@ -49,6 +69,12 @@ type Utilisateur struct {
 	// Verrouillage après tentatives échouées — protection contre le bourrage.
 	TentativesEchouees int        `gorm:"not null;default:0" json:"-"`
 	BloqueJusqua       *time.Time `json:"-"`
+
+	// Restriction posée par une agence : le client garde l'accès à son compte
+	// mais ne peut plus rien y faire. À ne pas confondre avec BloqueJusqua,
+	// qui est un verrouillage automatique et total après échecs de connexion.
+	LectureSeuleJusqua *time.Time `json:"lectureSeuleJusqua"`
+	MotifRestriction   *string    `gorm:"type:text" json:"motifRestriction"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -66,6 +92,13 @@ func (u Utilisateur) EstBloque() bool {
 	return u.BloqueJusqua != nil && u.BloqueJusqua.After(time.Now())
 }
 
+// EnLectureSeule indique si le client est restreint aux consultations.
+// La restriction s'éteint d'elle-même à l'échéance : aucune tâche de fond
+// n'est nécessaire pour la lever.
+func (u Utilisateur) EnLectureSeule() bool {
+	return u.LectureSeuleJusqua != nil && u.LectureSeuleJusqua.After(time.Now())
+}
+
 // Session conserve les jetons émis, afin de pouvoir les révoquer.
 type Session struct {
 	ID            uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
@@ -75,7 +108,15 @@ type Session struct {
 	IP            string    `gorm:"size:45"`
 	Revoquee      bool      `gorm:"not null;default:false;index"`
 	ExpireLe      time.Time `gorm:"not null;index"`
-	CreatedAt     time.Time
+
+	// Empreinte SHA-256 du jeton de rafraîchissement — jamais le jeton lui-même,
+	// qui n'existe en clair que dans l'application cliente.
+	JetonRafraichissement    *string `gorm:"size:64"`
+	RafraichissementExpireLe *time.Time
+	// Date de consommation : un jeton présenté deux fois trahit un vol.
+	UtiliseLe *time.Time
+
+	CreatedAt time.Time
 }
 
 func (Session) TableName() string { return "auth.sessions" }
@@ -97,30 +138,50 @@ func (TokenReinitialisation) TableName() string { return "auth.tokens_reinitiali
 // UtilisateurPublic est ce que les applications reçoivent : ni mot de passe,
 // ni code PIN, ni compteur de tentatives.
 type UtilisateurPublic struct {
-	ID         uuid.UUID          `json:"id"`
-	Telephone  string             `json:"telephone"`
-	Email      *string            `json:"email"`
-	NomComplet string             `json:"nomComplet"`
-	Role       *organisation.Role `json:"role"`
-	AgenceCode string             `json:"agenceCode"`
-	Actif      bool               `json:"actif"`
+	ID               uuid.UUID          `json:"id"`
+	Telephone        string             `json:"telephone"`
+	Email            *string            `json:"email"`
+	NomComplet       string             `json:"nomComplet"`
+	Role             *organisation.Role `json:"role"`
+	AgenceCode       string             `json:"agenceCode"`
+	Actif            bool               `json:"actif"`
+	Racine           string             `json:"racine"`
+	NumeroSocietaire *string            `json:"numeroSocietaire"`
+	Niu              *string            `json:"niu"`
+	PhotoProfil      *string            `json:"photoProfil"`
+
+	// Parts sociales acquises et qualité qui en découle. Renseignées par
+	// enrichirQualite : versPublic seul ne peut pas les connaître, elles vivent
+	// dans le schéma cotisations.
+	PartsSociales int64  `json:"partsSociales"`
+	Qualite       string `json:"qualite"`
 }
 
 func versPublic(u Utilisateur) UtilisateurPublic {
 	return UtilisateurPublic{
-		ID:         u.ID,
-		Telephone:  u.Telephone,
-		Email:      u.Email,
-		NomComplet: u.NomComplet(),
-		Role:       u.Role,
-		AgenceCode: u.AgenceCode,
-		Actif:      u.Actif,
+		ID:               u.ID,
+		Telephone:        u.Telephone,
+		Email:            u.Email,
+		NomComplet:       u.NomComplet(),
+		Role:             u.Role,
+		AgenceCode:       u.AgenceCode,
+		Actif:            u.Actif,
+		Racine:           u.Racine,
+		NumeroSocietaire: u.NumeroSocietaire,
+		Niu:              u.Niu,
+		PhotoProfil:      u.PhotoProfil,
+		// Par défaut usager : sans part sociale connue, on ne promet jamais la
+		// qualité de membre. enrichirQualite corrige au besoin.
+		Qualite: string(organisation.Qualite(0)),
 	}
 }
 
 // ReponseConnexion est le contrat attendu par le desktop et le mobile.
 type ReponseConnexion struct {
-	Token       string            `json:"token"`
-	Utilisateur UtilisateurPublic `json:"utilisateur"`
-	ExpireLe    string            `json:"expireLe"`
+	Token string `json:"token"`
+	// Échangé contre un nouveau jeton d'accès quand celui-ci expire, sans
+	// redemander le code PIN ni le mot de passe.
+	JetonRafraichissement string            `json:"jetonRafraichissement"`
+	Utilisateur           UtilisateurPublic `json:"utilisateur"`
+	ExpireLe              string            `json:"expireLe"`
 }

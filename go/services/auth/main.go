@@ -42,6 +42,9 @@ func main() {
 	// bornage du corps. Posé avant toute route.
 	securite.Appliquer(r, securite.Options{RequetesParMinute: 120})
 
+	// Endpoint interne service-à-service — aucun JWT, secret partagé uniquement.
+	r.GET("/interne/ids-chefs-agence", s.listeIDsChefAgenceInterne)
+
 	r.GET("/sante", func(c *gin.Context) {
 		c.JSON(200, gin.H{"service": "auth", "statut": "ok"})
 	})
@@ -52,6 +55,11 @@ func main() {
 		pub.POST("/connexion-personnel", s.connexionPersonnel)
 		pub.POST("/connexion-client", s.connexionClient)
 		pub.POST("/inscription-client", s.inscriptionClient)
+
+		// Route publique : le jeton d'accès a précisément expiré, l'appelant ne
+		// peut donc pas s'authentifier avec. C'est le jeton de rafraîchissement
+		// lui-même qui fait foi.
+		pub.POST("/rafraichir", s.rafraichir)
 	}
 
 	// Routes authentifiées.
@@ -59,6 +67,13 @@ func main() {
 	{
 		priv.POST("/deconnexion", s.deconnexion)
 		priv.GET("/moi", s.moi)
+		priv.POST("/verifier-mot-de-passe", s.verifierMotDePasse)
+
+		// Révélation du code PIN d'un client : Direction Générale seule, et
+		// seulement après avoir ressaisi son propre mot de passe.
+		priv.POST("/clients/:id/code-pin", jwtauth.ExigerRole(
+			organisation.RoleDirectionGenerale,
+		), s.revelerCodePin)
 
 		// Gestion du personnel : DG et chefs d'agence uniquement.
 		gestion := priv.Group("/personnel", jwtauth.ExigerRole(
@@ -70,6 +85,9 @@ func main() {
 			gestion.GET("", s.listerPersonnel)
 			gestion.POST("", s.creerPersonnel)
 			gestion.PATCH("/:id", s.modifierStatutPersonnel)
+			gestion.PUT("/:id", s.modifierPersonnel)
+			gestion.DELETE("/:id", s.supprimerPersonnel)
+			gestion.POST("/:id/blocage", s.bloquerPersonnel)
 		}
 	}
 

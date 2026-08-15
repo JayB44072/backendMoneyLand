@@ -12,7 +12,7 @@ import (
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
 	"github.com/moneyland/mymofi/shared/organisation"
-	"github.com/moneyland/mymofi/shared/reponse"
+	"github.com/moneyland/mymofi/shared/response"
 )
 
 type Serveur struct {
@@ -40,35 +40,38 @@ type requeteReception struct {
 // pour la synchronisation machine à machine.
 func (s *Serveur) recevoir(c *gin.Context) {
 	if !s.estSiege {
-		reponse.Erreur(c, 400, "Ce poste n'est pas le siège", "PAS_LE_SIEGE")
+		response.Erreur(c, 400, "Ce poste n'est pas le siège", "PAS_LE_SIEGE")
 		return
 	}
 
 	if cle := os.Getenv("MYMOFI_SYNC_CLE"); cle != "" && c.GetHeader("X-Sync-Cle") != cle {
-		reponse.Erreur(c, 401, "Clé de synchronisation invalide", "CLE_INVALIDE")
+		response.Erreur(c, 401, "Clé de synchronisation invalide", "CLE_INVALIDE")
 		return
 	}
 
 	var req requeteReception
 	if err := c.ShouldBindJSON(&req); err != nil {
-		reponse.Invalide(c, "Charge de synchronisation incomplète", "CHARGE_INVALIDE")
+		response.Invalide(c, "Charge de synchronisation incomplète", "CHARGE_INVALIDE")
 		return
 	}
 
 	if !organisation.CodeAgenceValide(req.AgenceSource) {
-		reponse.Invalide(c, "Agence source inconnue du réseau", "AGENCE_INCONNUE")
+		response.Invalide(c, "Agence source inconnue du réseau", "AGENCE_INCONNUE")
 		return
 	}
 
 	enregistrementID, err := uuid.Parse(req.EnregistrementID)
 	if err != nil {
-		reponse.Invalide(c, "Identifiant d'enregistrement invalide", "ID_INVALIDE")
+		response.Invalide(c, "Identifiant d'enregistrement invalide", "ID_INVALIDE")
 		return
 	}
 
-	// L'opération est enregistrée dans la file du siège avec le statut confirmé :
-	// c'est un applicateur dédié qui la reportera dans les tables métier.
-	// Cette séparation évite qu'une donnée malformée bloque la réception.
+	// L'opération entre en attente d'application : c'est l'Applicateur qui la
+	// reportera dans les tables métier, puis la passera à « confirme ».
+	//
+	// Cette séparation évite qu'une charge malformée fasse échouer la requête
+	// de l'agence : elle est acceptée, rangée, et son échec éventuel reste
+	// local au siège.
 	entree := audit.QueueSync{
 		AgenceSource:     req.AgenceSource,
 		SchemaCible:      req.SchemaCible,
@@ -76,7 +79,7 @@ func (s *Serveur) recevoir(c *gin.Context) {
 		Operation:        audit.OperationSync(req.Operation),
 		EnregistrementID: enregistrementID,
 		Payload:          req.Payload,
-		Statut:           audit.SyncConfirme,
+		Statut:           audit.SyncEnAttente,
 	}
 
 	err = s.db.Transaction(func(tx *gorm.DB) error {
@@ -94,11 +97,11 @@ func (s *Serveur) recevoir(c *gin.Context) {
 		}).FirstOrCreate(&journal).Error
 	})
 	if err != nil {
-		reponse.Interne(c, err, "recevoir")
+		response.Interne(c, err, "recevoir")
 		return
 	}
 
-	reponse.OK(c, gin.H{"recu": true, "id": entree.ID})
+	response.OK(c, gin.H{"recu": true, "id": entree.ID})
 }
 
 // ─── Consultation de l'état du réseau ───────────────────────────────────────
@@ -106,7 +109,7 @@ func (s *Serveur) recevoir(c *gin.Context) {
 func (s *Serveur) etat(c *gin.Context) {
 	var journaux []JournalSync
 	if err := s.db.Order("agence_code").Find(&journaux).Error; err != nil {
-		reponse.Interne(c, err, "etat")
+		response.Interne(c, err, "etat")
 		return
 	}
 
@@ -134,13 +137,13 @@ func (s *Serveur) etat(c *gin.Context) {
 		}
 	}
 
-	reponse.OK(c, journaux)
+	response.OK(c, journaux)
 }
 
 // forcer déclenche un vidage immédiat de la file, sans attendre le cycle.
 func (s *Serveur) forcer(c *gin.Context) {
 	if s.estSiege {
-		reponse.Invalide(c, "Le siège n'a pas de file à pousser", "PAS_APPLICABLE")
+		response.Invalide(c, "Le siège n'a pas de file à pousser", "PAS_APPLICABLE")
 		return
 	}
 
@@ -148,7 +151,7 @@ func (s *Serveur) forcer(c *gin.Context) {
 	s.pousseur.vider()
 	apres := s.pousseur.compterEnAttente()
 
-	reponse.OK(c, gin.H{
+	response.OK(c, gin.H{
 		"operationsEnvoyees":  avant - apres,
 		"operationsRestantes": apres,
 	})
@@ -164,10 +167,10 @@ func (s *Serveur) fileAttente(c *gin.Context) {
 		Limit(200).
 		Find(&operations).Error
 	if err != nil {
-		reponse.Interne(c, err, "fileAttente")
+		response.Interne(c, err, "fileAttente")
 		return
 	}
-	reponse.OK(c, operations)
+	response.OK(c, operations)
 }
 
 // ─── Battement de cœur ──────────────────────────────────────────────────────
@@ -176,13 +179,13 @@ func (s *Serveur) fileAttente(c *gin.Context) {
 // n'a rien à remonter.
 func (s *Serveur) heartbeat(c *gin.Context) {
 	if cle := os.Getenv("MYMOFI_SYNC_CLE"); cle != "" && c.GetHeader("X-Sync-Cle") != cle {
-		reponse.Erreur(c, 401, "Clé de synchronisation invalide", "CLE_INVALIDE")
+		response.Erreur(c, 401, "Clé de synchronisation invalide", "CLE_INVALIDE")
 		return
 	}
 
 	agence := c.GetHeader("X-Agence-Code")
 	if !organisation.CodeAgenceValide(agence) {
-		reponse.Invalide(c, "Agence inconnue du réseau", "AGENCE_INCONNUE")
+		response.Invalide(c, "Agence inconnue du réseau", "AGENCE_INCONNUE")
 		return
 	}
 
@@ -194,11 +197,11 @@ func (s *Serveur) heartbeat(c *gin.Context) {
 		"updated_at":       maintenant,
 	}).FirstOrCreate(&journal).Error
 	if err != nil {
-		reponse.Interne(c, err, "heartbeat")
+		response.Interne(c, err, "heartbeat")
 		return
 	}
 
-	reponse.OK(c, gin.H{"statut": "ok"})
+	response.OK(c, gin.H{"statut": "ok"})
 }
 
 // ─── Journal d'audit ────────────────────────────────────────────────────────
@@ -216,8 +219,8 @@ func (s *Serveur) journalAudit(c *gin.Context) {
 
 	var entrees []audit.JournalAudit
 	if err := q.Order("created_at DESC").Limit(200).Find(&entrees).Error; err != nil {
-		reponse.Interne(c, err, "journalAudit")
+		response.Interne(c, err, "journalAudit")
 		return
 	}
-	reponse.OK(c, entrees)
+	response.OK(c, entrees)
 }
