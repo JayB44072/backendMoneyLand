@@ -22,10 +22,21 @@ const schemaOperation = z.object({
   montant,
 });
 
+// Le client alimente et retire lui-même son épargne depuis le mobile ; le
+// personnel peut aussi le faire pour lui au guichet.
 const gestion = exigerRole(
-  ROLES.GUICHETIERE, ROLES.CAISSIERE,
+  ROLES.CLIENT, ROLES.GUICHETIERE, ROLES.CAISSIERE,
   ROLES.DIRECTEUR_AGENCE, ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
 );
+
+/** Un client ne peut agir que sur son propre plan — jamais celui d'un tiers. */
+function refuserSiAutrui(req, res, clientIdCible) {
+  if (req.utilisateur.role === ROLES.CLIENT && req.utilisateur.id !== clientIdCible) {
+    error(res, 403, "Vous ne pouvez agir que sur votre propre épargne", 'NON_AUTORISE');
+    return true;
+  }
+  return false;
+}
 
 export function routesEpargnes(prisma) {
   const r = Router();
@@ -54,6 +65,7 @@ export function routesEpargnes(prisma) {
   // ─── Création d'un plan ───────────────────────────────────────────────────
   r.post('/', gestion, valider(schemaCreation), asyncHandler(async (req, res) => {
     const { clientId, compteId, type, montantObjectif, dureeMois } = req.data;
+    if (refuserSiAutrui(req, res, clientId)) return;
 
     // Un plan à terme est défini par son objectif et sa durée : sans eux, la
     // date d'échéance et les intérêts ne peuvent pas être calculés.
@@ -97,6 +109,9 @@ export function routesEpargnes(prisma) {
       const result = await prisma.$transaction(async (tx) => {
         const plan = await tx.planEpargne.findUnique({ where: { id: planId } });
         if (!plan) throw new ErreurMetier(404, 'Plan d\'épargne introuvable', 'PLAN_INTROUVABLE');
+        if (req.utilisateur.role === ROLES.CLIENT && req.utilisateur.id !== plan.clientId) {
+          throw new ErreurMetier(403, "Vous ne pouvez agir que sur votre propre épargne", 'NON_AUTORISE');
+        }
         if (plan.statut === 'cloture') {
           throw new ErreurMetier(400, 'Ce plan est clôturé', 'PLAN_CLOTURE');
         }

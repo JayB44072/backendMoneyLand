@@ -59,6 +59,10 @@ func (s *Serveur) soumettreDemande(c *gin.Context) {
 		response.Invalide(c, "Identifiant client invalide", "ID_INVALIDE")
 		return
 	}
+	if claims.Role == organisation.RoleClient && claims.UtilisateurID != clientID {
+		response.Erreur(c, 403, "Vous ne pouvez déposer une demande que pour vous-même", "NON_AUTORISE")
+		return
+	}
 
 	if !organisation.TypeCreditValide(req.TypeCredit) {
 		response.Invalide(c, "Le type de crédit demandé n'existe pas", "TYPE_CREDIT_INVALIDE")
@@ -135,6 +139,21 @@ func (s *Serveur) soumettreDemande(c *gin.Context) {
 	if err != nil {
 		response.Interne(c, err, "soumettreDemande")
 		return
+	}
+
+	// Le comité compétent est prévenu dès la saisie. Au-delà du seuil, c'est
+	// le siège qui tranche : il doit voir le dossier arriver, pas le
+	// découvrir en consultant une liste.
+	lien := "/credits/comite"
+	if comite == organisation.ComiteGeneral {
+		notifierComiteGeneral("Crédit à examiner en comité général",
+			nomAgence(claims.AgenceCode)+" a déposé une demande de "+
+				formaterFcfa(req.MontantDemande)+" ("+string(typeCredit)+
+				"), au-delà du seuil du comité d'agence.", lien)
+	} else {
+		notifierComiteAgence(claims.AgenceCode, "Nouvelle demande de crédit",
+			"Demande de "+formaterFcfa(req.MontantDemande)+" ("+string(typeCredit)+
+				") à examiner en comité d'agence.", lien)
 	}
 
 	response.Cree(c, demande)
@@ -412,6 +431,18 @@ func (s *Serveur) enregistrerRemboursement(c *gin.Context) {
 	if err != nil {
 		response.Invalide(c, "Identifiant invalide", "ID_INVALIDE")
 		return
+	}
+
+	if claims.Role == organisation.RoleClient {
+		var credit Credit
+		if err := s.db.First(&credit, "id = ?", creditID).Error; err != nil {
+			response.Introuvable(c, "Crédit introuvable")
+			return
+		}
+		if credit.ClientID != claims.UtilisateurID {
+			response.Erreur(c, 403, "Vous ne pouvez rembourser que votre propre crédit", "NON_AUTORISE")
+			return
+		}
 	}
 
 	var req requeteRemboursement

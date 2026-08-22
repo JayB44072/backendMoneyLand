@@ -28,11 +28,15 @@ type Serveur struct {
 // ─── Ouverture de compte ────────────────────────────────────────────────────
 
 type requeteOuverture struct {
-	Prenom        string `json:"prenom" binding:"required,min=2,max=100"`
-	Nom           string `json:"nom" binding:"required,min=2,max=100"`
-	Telephone     string `json:"telephone" binding:"required"`
+	// Le prenom et le nom sont facultatifs : le serveur complète depuis
+	// auth.utilisateurs si le mobile envoie des valeurs vides ou absentes.
+	Prenom    string `json:"prenom"`
+	Nom       string `json:"nom"`
+	Telephone string `json:"telephone" binding:"required"`
+	// Repli pour les postes desktop historiques ; le mobile l'envoie aussi quand
+	// il l'a en session, afin d'éviter une ouverture bloquée par un profil incomplet.
+	DateNaissance string `json:"dateNaissance"`
 	Email         string `json:"email"`
-	DateNaissance string `json:"dateNaissance" binding:"required"`
 	LieuNaissance string `json:"lieuNaissance"`
 	Nationalite   string `json:"nationalite"`
 	Profession    string `json:"profession"`
@@ -53,6 +57,10 @@ type requeteOuverture struct {
 	// Association et entreprise : chaque signataire doit fournir sa photo 4x4
 	// et sa CNI recto-verso.
 	NombreSignataires int `json:"nombreSignataires"`
+
+	// Coordonnées GPS et adresse du domicile ou de l'activité, transmises par
+	// le composant LocalisationDoc de l'application mobile.
+	Localisation string `json:"localisation"`
 }
 
 func (s *Serveur) ouvrirCompte(c *gin.Context) {
@@ -113,10 +121,33 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 		return
 	}
 
-	if _, err := time.Parse("2006-01-02", req.DateNaissance); err != nil {
-		response.Invalide(c, "La date de naissance doit être au format AAAA-MM-JJ", "DATE_INVALIDE")
+	// Compléter les champs manquants depuis le profil existant.
+	if req.Prenom == "" || req.Nom == "" || req.DateNaissance == "" {
+		var profil struct {
+			Prenom        string `gorm:"column:prenom"`
+			Nom           string `gorm:"column:nom"`
+			DateNaissance string `gorm:"column:date_naissance"`
+		}
+		s.db.Raw(`SELECT prenom, nom, TO_CHAR(date_naissance, 'YYYY-MM-DD') AS date_naissance FROM auth.utilisateurs WHERE id = ? LIMIT 1`, claims.UtilisateurID).Scan(&profil)
+		if req.Prenom == "" {
+			req.Prenom = profil.Prenom
+		}
+		if req.Nom == "" {
+			req.Nom = profil.Nom
+		}
+		if req.DateNaissance == "" {
+			req.DateNaissance = profil.DateNaissance
+		}
+	}
+
+	dateNaissanceSQL, ok := normaliserDateNaissance(req.DateNaissance)
+	if !ok {
+		response.Invalide(c,
+			"La date de naissance est obligatoire pour ouvrir un compte. Complétez votre profil puis réessayez.",
+			"DATE_NAISSANCE_REQUISE")
 		return
 	}
+	req.DateNaissance = dateNaissanceSQL
 
 	// utilisateurID pointe vers auth.utilisateurs — source de vérité du client.
 	var utilisateurID uuid.UUID
@@ -147,6 +178,21 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 		// le mobile où il détient pourtant un jeton valide.
 		if err := refuserSiClientRestreint(tx, utilisateurID); err != nil {
 			return err
+		}
+
+		// Le NIU identifie une personne ou une entité unique auprès du fisc :
+		// deux sociétaires distincts ne peuvent pas en partager un.
+		if niu := strings.TrimSpace(req.Niu); niu != "" {
+			var conflit int64
+			if err := tx.Raw(
+				`SELECT COUNT(*) FROM auth.utilisateurs WHERE niu = ? AND id != ?`,
+				niu, utilisateurID,
+			).Scan(&conflit).Error; err != nil {
+				return err
+			}
+			if conflit > 0 {
+				return fmt.Errorf("NIU_DEJA_UTILISE")
+			}
 		}
 
 		// Compléter le profil d'identité du client (champs KYC collectés au
@@ -203,6 +249,9 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 			AgenceCode:    agenceCible,
 			MontantAPayer: montantAdhesion,
 		}
+		if loc := strings.TrimSpace(req.Localisation); loc != "" {
+			compte.Localisation = &loc
+		}
 		if err := tx.Create(&compte).Error; err != nil {
 			return err
 		}
@@ -255,6 +304,10 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 				"Ce client possède déjà un compte "+conditions.Libelle+
 					". Un sociétaire ne peut détenir qu'un compte de chaque type.",
 				"COMPTE_DEJA_OUVERT")
+		case err.Error() == "NIU_DEJA_UTILISE":
+			response.Invalide(c,
+				"Ce numéro d'identification unique (NIU) est déjà enregistré pour un autre sociétaire.",
+				"NIU_DEJA_UTILISE")
 		case err.Error() == "CLIENT_DESACTIVE":
 			response.Erreur(c, 403,
 				"Le compte de ce client est désactivé : aucune ouverture n'est possible",
@@ -285,16 +338,25 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 	// l'annoncer de vive voix. Sans cette notification, il ne serait découvert
 	// qu'au prochain passage sur l'écran de vérification.
 	nomClient := prenomNom(s.db, utilisateurID)
+	// La guichetière reçoit un lien vers l'écran de vérification au guichet.
+	s.notifierPersonnelAgence(
+		agenceCible,
+		[]organisation.Role{organisation.RoleGuichetiere},
+		"Nouveau dossier à vérifier",
+		nomClient+" demande un "+conditions.Libelle+" (compte "+compte.NumeroCompte+"). Vérifiez ses pièces au guichet.",
+		"/comptes/verification?compteId="+compte.ID.String(),
+		notification.TypeCompte,
+	)
+	// Le chef d'agence reçoit un lien vers son propre écran de validation.
 	s.notifierPersonnelAgence(
 		agenceCible,
 		[]organisation.Role{
-			organisation.RoleGuichetiere,
 			organisation.RoleDirecteurAgence,
 			organisation.RoleRepresentantDirecteur,
 		},
 		"Nouveau dossier à vérifier",
-		nomClient+" demande un "+conditions.Libelle+". Vérifiez ses pièces au guichet.",
-		"/comptes/verification",
+		nomClient+" demande un "+conditions.Libelle+" (compte "+compte.NumeroCompte+"). En attente de vérification au guichet.",
+		"/comptes/validation?compteId="+compte.ID.String(),
 		notification.TypeCompte,
 	)
 
@@ -303,7 +365,7 @@ func (s *Serveur) ouvrirCompte(c *gin.Context) {
 		agenceCible,
 		"Nouvelle demande d'ouverture",
 		nomClient+" — "+conditions.Libelle+" ("+formaterFcfa(montantAdhesion)+" à régler après validation).",
-		"/comptes/verification",
+		"/comptes/verification?compteId="+compte.ID.String(),
 	)
 
 	response.Cree(c, gin.H{"utilisateurId": utilisateurID, "compte": compte})
@@ -388,6 +450,17 @@ func (s *Serveur) transmettreDossier(c *gin.Context) {
 		CibleID: &compte.ID,
 	})
 
+	nomClient := prenomNom(s.db, compte.UtilisateurID)
+	// L'agence du dossier, pas celle de qui transmet : la DG peut transmettre
+	// un dossier depuis le siège, sans quoi les chefs de l'agence concernée ne
+	// seraient jamais notifiés.
+	s.notifierChefsAgence(
+		compte.AgenceCode,
+		"Dossier à valider",
+		nomClient+" — dossier vérifié au guichet et prêt pour validation.",
+		"/comptes/validation?compteId="+id.String(),
+	)
+
 	compte.Statut = CompteTransmisChef
 	compte.VerifiePar = &claims.UtilisateurID
 	compte.VerifieLe = &maintenant
@@ -417,7 +490,9 @@ func (s *Serveur) dossiersEnAttente(c *gin.Context) {
 	}
 
 	var comptes []CompteBancaire
-	if err := q.Order("created_at").Limit(200).Find(&comptes).Error; err != nil {
+	// Les dossiers les plus récents en tête : c'est le travail qui vient
+	// d'arriver que l'agent doit voir en premier.
+	if err := q.Order("created_at DESC").Limit(200).Find(&comptes).Error; err != nil {
 		response.Interne(c, err, "dossiersEnAttente/comptes")
 		return
 	}
@@ -465,17 +540,33 @@ func (s *Serveur) dossiersEnAttente(c *gin.Context) {
 		}
 	}
 
-	var documents []DocumentKyc
-	if err := s.db.Where("compte_id IN (?)", compteIDs).
-		Order("type_document").Find(&documents).Error; err != nil {
+	var rawDocs []DocumentKyc
+	if err := s.db.Where("compte_id IN ?", compteIDs).
+		Order("type_document").Find(&rawDocs).Error; err != nil {
 		response.Interne(c, err, "dossiersEnAttente/documents")
 		return
 	}
-	parCompte := make(map[uuid.UUID][]DocumentKyc, len(comptes))
-	for _, doc := range documents {
-		if doc.CompteID != nil {
-			parCompte[*doc.CompteID] = append(parCompte[*doc.CompteID], doc)
+	// Dédoublonnage par (compte_id, type_document) : on garde la ligne avec
+	// un fichier déposé si plusieurs lignes existent pour le même couple
+	// (cas où televerserDocument a créé une ligne en plus de la ligne pré-inscrite).
+	type cleDoc struct {
+		compteID     uuid.UUID
+		typeDocument string
+	}
+	meilleur := make(map[cleDoc]DocumentKyc, len(rawDocs))
+	for _, doc := range rawDocs {
+		if doc.CompteID == nil {
+			continue
 		}
+		k := cleDoc{*doc.CompteID, doc.TypeDocument}
+		prev, ok := meilleur[k]
+		if !ok || (prev.CheminFichier == "" && doc.CheminFichier != "") {
+			meilleur[k] = doc
+		}
+	}
+	parCompte := make(map[uuid.UUID][]DocumentKyc, len(comptes))
+	for _, doc := range meilleur {
+		parCompte[*doc.CompteID] = append(parCompte[*doc.CompteID], doc)
 	}
 
 	dossiers := make([]DossierAValider, 0, len(comptes))
@@ -765,6 +856,68 @@ func (s *Serveur) deposerDocument(c *gin.Context) {
 	response.OK(c, gin.H{"message": "Document enregistré"})
 }
 
+// rechercherMembre résout un destinataire de virement ou un membre de
+// tontine à partir de son numéro de téléphone.
+//
+// Volontairement minimal : contrairement à /clients/recherche (réservée au
+// personnel), n'importe quel utilisateur authentifié peut l'appeler pour
+// envoyer de l'argent à un autre sociétaire — mais elle ne renvoie que
+// l'identité et le compte actif trouvé, jamais les données KYC ou les
+// restrictions d'un tiers.
+func (s *Serveur) rechercherMembre(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	tel := normaliserTelephone(c.Query("telephone"))
+	if len(tel) < 8 {
+		response.Invalide(c, "Numéro de téléphone invalide", "TELEPHONE_INVALIDE")
+		return
+	}
+
+	var trouve struct {
+		ID               uuid.UUID `gorm:"column:id"`
+		Prenom           string    `gorm:"column:prenom"`
+		Nom              string    `gorm:"column:nom"`
+		Telephone        string    `gorm:"column:telephone"`
+		AgenceCode       string    `gorm:"column:agence_code"`
+		Actif            bool      `gorm:"column:actif"`
+		NumeroSocietaire *string   `gorm:"column:numero_societaire"`
+	}
+	err := s.db.Raw(
+		`SELECT id, prenom, nom, telephone, agence_code, actif, numero_societaire
+		 FROM auth.utilisateurs WHERE telephone = ? AND type_acteur = 'client' LIMIT 1`, tel,
+	).Scan(&trouve).Error
+	if err != nil {
+		response.Interne(c, err, "rechercherMembre")
+		return
+	}
+	if trouve.ID == uuid.Nil || !trouve.Actif || trouve.ID == claims.UtilisateurID {
+		response.OK(c, nil)
+		return
+	}
+
+	var compteActifID *uuid.UUID
+	var compte CompteBancaire
+	if err := s.db.Where("utilisateur_id = ? AND statut = ?", trouve.ID, CompteActif).
+		Order("created_at").First(&compte).Error; err == nil {
+		compteActifID = &compte.ID
+	}
+
+	numero := ""
+	if trouve.NumeroSocietaire != nil {
+		numero = *trouve.NumeroSocietaire
+	}
+
+	response.OK(c, gin.H{
+		"id":                 trouve.ID,
+		"prenom":             trouve.Prenom,
+		"nom":                trouve.Nom,
+		"telephone":          trouve.Telephone,
+		"numeroSocietaire":   numero,
+		"agenceRattachement": trouve.AgenceCode,
+		"compteActifId":      compteActifID,
+	})
+}
+
 // ─── Consultation ───────────────────────────────────────────────────────────
 
 func (s *Serveur) listerComptes(c *gin.Context) {
@@ -804,7 +957,33 @@ func (s *Serveur) listerComptes(c *gin.Context) {
 		response.Interne(c, err, "listerComptes")
 		return
 	}
-	response.OK(c, comptes)
+
+	if len(comptes) == 0 {
+		response.OK(c, []CompteListe{})
+		return
+	}
+
+	ids := make([]uuid.UUID, len(comptes))
+	for i, cb := range comptes {
+		ids[i] = cb.UtilisateurID
+	}
+	var noms []struct {
+		ID     uuid.UUID `gorm:"column:id"`
+		Prenom string    `gorm:"column:prenom"`
+		Nom    string    `gorm:"column:nom"`
+	}
+	s.db.Raw(`SELECT id, prenom, nom FROM auth.utilisateurs WHERE id IN (?)`, ids).Scan(&noms)
+	parID := make(map[uuid.UUID][2]string, len(noms))
+	for _, n := range noms {
+		parID[n.ID] = [2]string{n.Prenom, n.Nom}
+	}
+
+	resultat := make([]CompteListe, len(comptes))
+	for i, cb := range comptes {
+		n := parID[cb.UtilisateurID]
+		resultat[i] = CompteListe{CompteBancaire: cb, ClientPrenom: n[0], ClientNom: n[1]}
+	}
+	response.OK(c, resultat)
 }
 
 func (s *Serveur) detailCompte(c *gin.Context) {
@@ -1339,7 +1518,7 @@ func (s *Serveur) supprimerClient(c *gin.Context) {
 			UtilisateurID: id,
 			Type:          notification.TypeCompte,
 			Titre:         "Votre compte a été fermé",
-			Message:       "Suite à une décision de votre agence, votre accès à MoneyLand a été désactivé. Contactez votre agence pour plus d'informations.",
+			Message:       "Suite à une décision de votre agence, votre accès à MyMofi a été désactivé. Contactez votre agence pour plus d'informations.",
 		})
 	}
 
@@ -1468,7 +1647,7 @@ func (s *Serveur) reactiverClient(c *gin.Context) {
 			UtilisateurID: id,
 			Type:          notification.TypeCompte,
 			Titre:         "Votre compte a été réactivé",
-			Message:       "Votre accès à MoneyLand est rétabli. Vous pouvez de nouveau utiliser tous les services.",
+			Message:       "Votre accès à MyMofi est rétabli. Vous pouvez de nouveau utiliser tous les services.",
 		})
 	}
 
@@ -1547,7 +1726,7 @@ func (s *Serveur) restreindreClient(c *gin.Context) {
 		notification.Envoyer(notification.Notification{
 			UtilisateurID: id,
 			Type:          notification.TypeSecurite,
-			Titre:         "Votre compte est en lecture seule",
+			Titre:         "Votre compte est bloqué",
 			Message: "Vous pouvez consulter vos comptes mais aucune opération n'est possible pendant " +
 				duree + ". Motif : " + req.Motif,
 		})
@@ -1864,6 +2043,11 @@ type donneesTableauBord struct {
 	RetraitsEnAttenteDg     int64            `json:"retraitsEnAttenteDg"`
 	Evolution               []pointEvolution `json:"evolution"`
 	ComparaisonAgences      []encourAgence   `json:"comparaisonAgences"`
+	// Espèces détenues dans le coffre, distinctes des dépôts des sociétaires.
+	SoldeCoffre          int64            `json:"soldeCoffre"`
+	SocietairesActifs    int64            `json:"societairesActifs"`
+	EvolutionSocietaires []pointEvolution `json:"evolutionSocietaires"`
+	EvolutionActifs      []pointEvolution `json:"evolutionActifs"`
 }
 
 type pointEvolution struct {
@@ -1913,6 +2097,18 @@ func (s *Serveur) tableauBord(c *gin.Context) {
 		}).
 		Scan(&d.SoldeTotalAgence)
 
+	// Espèces en coffre : la trésorerie du site, que les dépôts des
+	// sociétaires ne reflètent pas. Un encours d'agence qui l'ignorerait
+	// afficherait quelques milliers de francs là où le coffre en contient
+	// plusieurs millions.
+	if estReseau {
+		s.db.Raw(`SELECT COALESCE(SUM(solde), 0) FROM transactions.coffres_agence`).
+			Scan(&d.SoldeCoffre)
+	} else {
+		s.db.Raw(`SELECT COALESCE(solde, 0) FROM transactions.coffres_agence WHERE agence_code = ?`,
+			claims.AgenceCode).Scan(&d.SoldeCoffre)
+	}
+
 	// Comptes en attente de validation (transmis au chef)
 	qAttente := s.db.Model(&CompteBancaire{}).Where("statut = ?", CompteTransmisChef)
 	if !estReseau {
@@ -1920,24 +2116,151 @@ func (s *Serveur) tableauBord(c *gin.Context) {
 	}
 	qAttente.Count(&d.ComptesEnAttente)
 
-	// Évolution 7 jours — nombre de comptes ouverts par jour
+	// Dépôts, retraits et volume du jour. Le canal (guichet, mobile,
+	// Mobile Money) n'entre pas dans le filtre : une opération faite depuis
+	// le mobile est une opération comme une autre pour ce tableau de bord.
+	debutJour := time.Now().Truncate(24 * time.Hour)
+	agenceFiltre := ""
+	if !estReseau {
+		agenceFiltre = claims.AgenceCode
+	}
+
+	var depots, retraits struct {
+		Nombre  int64
+		Montant int64
+	}
+	s.db.Raw(`
+		SELECT COUNT(*) AS nombre, COALESCE(SUM(montant), 0) AS montant
+		FROM transactions.transactions
+		WHERE type = 'depot' AND statut = 'confirme' AND created_at >= ?
+		  AND (? = '' OR agence_code = ?)`,
+		debutJour, agenceFiltre, agenceFiltre,
+	).Scan(&depots)
+	s.db.Raw(`
+		SELECT COUNT(*) AS nombre, COALESCE(SUM(montant), 0) AS montant
+		FROM transactions.transactions
+		WHERE type = 'retrait' AND statut = 'confirme' AND created_at >= ?
+		  AND (? = '' OR agence_code = ?)`,
+		debutJour, agenceFiltre, agenceFiltre,
+	).Scan(&retraits)
+	d.DepotsJour = depots.Montant
+	d.RetraitsJour = retraits.Montant
+
+	s.db.Raw(`
+		SELECT COUNT(*) FROM transactions.transactions
+		WHERE statut = 'confirme' AND created_at >= ?
+		  AND (? = '' OR agence_code = ?)`,
+		debutJour, agenceFiltre, agenceFiltre,
+	).Scan(&d.TransactionsJour)
+	d.MontantTransactionsJour = depots.Montant - retraits.Montant
+
+	// Retraits en attente de validation DG.
+	s.db.Raw(`
+		SELECT COUNT(*) FROM transactions.transactions
+		WHERE statut = 'en_attente_validation'
+		  AND (? = '' OR agence_code = ?)`,
+		agenceFiltre, agenceFiltre,
+	).Scan(&d.RetraitsEnAttenteDg)
+
+	// Crédits en attente d'une décision de comité.
+	s.db.Raw(`
+		SELECT COUNT(*) FROM credits.demandes_credit
+		WHERE statut IN ('soumise', 'en_analyse', 'en_comite_agence', 'en_comite_general')
+		  AND (? = '' OR agence_code = ?)`,
+		agenceFiltre, agenceFiltre,
+	).Scan(&d.CreditsEnAttente)
+
+	// Collectes journalières pas encore contrôlées en caisse.
+	s.db.Raw(`
+		SELECT COUNT(*) FROM cotisations.collectes
+		WHERE statut = 'collectee'
+		  AND (? = '' OR agence_code = ?)`,
+		agenceFiltre, agenceFiltre,
+	).Scan(&d.CollectesEnAttente)
+
+	// Évolution 7 jours — volume total des opérations confirmées par jour.
 	for i := 6; i >= 0; i-- {
 		jour := time.Now().AddDate(0, 0, -i)
 		debut := time.Date(jour.Year(), jour.Month(), jour.Day(), 0, 0, 0, 0, jour.Location())
 		fin := debut.Add(24 * time.Hour)
 
-		var nb int64
-		qJour := s.db.Model(&CompteBancaire{}).
-			Where("created_at >= ? AND created_at < ?", debut, fin)
-		if !estReseau {
-			qJour = qJour.Where("agence_code = ?", claims.AgenceCode)
-		}
-		qJour.Count(&nb)
+		var volume int64
+		s.db.Raw(`
+			SELECT COALESCE(SUM(montant), 0) FROM transactions.transactions
+			WHERE statut = 'confirme' AND created_at >= ? AND created_at < ?
+			  AND (? = '' OR agence_code = ?)`,
+			debut, fin, agenceFiltre, agenceFiltre,
+		).Scan(&volume)
 
 		d.Evolution = append(d.Evolution, pointEvolution{
 			Libelle: debut.Format("02/01"),
-			Valeur:  nb,
+			Valeur:  volume,
 		})
+	}
+
+	// Sociétaires actifs à l'instant présent — seule valeur qu'on puisse
+	// affirmer avec certitude, faute d'avoir observé le compteur dans le
+	// passé.
+	s.db.Raw(`
+		SELECT COUNT(*) FROM auth.utilisateurs
+		WHERE type_acteur = 'client' AND actif = true
+		  AND (? = '' OR agence_code = ?)`,
+		agenceFiltre, agenceFiltre,
+	).Scan(&d.SocietairesActifs)
+
+	// Évolution hebdomadaire : nouvelles inscriptions moins désactivations,
+	// plus réactivations, sur 8 semaines glissantes. Les (dés)activations
+	// viennent du journal d'audit — seule trace fiable de ces événements,
+	// puisque la fiche client ne garde qu'un drapeau actif/inactif sans
+	// historique. On reconstruit le compteur actif semaine par semaine en
+	// partant du total d'aujourd'hui et en retirant la variation de chaque
+	// semaine, de la plus récente à la plus ancienne.
+	type variationSemaine struct {
+		Debut, Fin     time.Time
+		Libelle        string
+		NouvellesInscr int64
+		Desactivations int64
+		Reactivations  int64
+	}
+	semaines := make([]variationSemaine, 8)
+	for i := 0; i < 8; i++ {
+		fin := time.Now().AddDate(0, 0, -7*i)
+		debut := fin.AddDate(0, 0, -7)
+		semaines[7-i] = variationSemaine{Debut: debut, Fin: fin, Libelle: debut.Format("02/01")}
+	}
+	for i := range semaines {
+		sem := &semaines[i]
+		s.db.Raw(`
+			SELECT COUNT(*) FROM auth.utilisateurs
+			WHERE type_acteur = 'client' AND created_at >= ? AND created_at < ?
+			  AND (? = '' OR agence_code = ?)`,
+			sem.Debut, sem.Fin, agenceFiltre, agenceFiltre,
+		).Scan(&sem.NouvellesInscr)
+		s.db.Raw(`
+			SELECT COUNT(*) FROM sync.journal_audit
+			WHERE action = 'client.desactiver' AND created_at >= ? AND created_at < ?
+			  AND (? = '' OR agence_code = ?)`,
+			sem.Debut, sem.Fin, agenceFiltre, agenceFiltre,
+		).Scan(&sem.Desactivations)
+		s.db.Raw(`
+			SELECT COUNT(*) FROM sync.journal_audit
+			WHERE action = 'client.reactiver' AND created_at >= ? AND created_at < ?
+			  AND (? = '' OR agence_code = ?)`,
+			sem.Debut, sem.Fin, agenceFiltre, agenceFiltre,
+		).Scan(&sem.Reactivations)
+	}
+
+	// Point courant = total actif d'aujourd'hui ; chaque point antérieur se
+	// déduit en retirant la variation de la semaine qui l'a suivi.
+	d.EvolutionSocietaires = make([]pointEvolution, 8)
+	d.EvolutionActifs = make([]pointEvolution, 8)
+	actifsCourant := d.SocietairesActifs
+	for i := 7; i >= 0; i-- {
+		sem := semaines[i]
+		variation := sem.NouvellesInscr - sem.Desactivations + sem.Reactivations
+		d.EvolutionSocietaires[i] = pointEvolution{Libelle: sem.Libelle, Valeur: variation}
+		d.EvolutionActifs[i] = pointEvolution{Libelle: sem.Fin.Format("02/01"), Valeur: actifsCourant}
+		actifsCourant -= variation
 	}
 
 	// Comparaison entre agences (rôles réseau uniquement)
@@ -1980,6 +2303,27 @@ func optionnel(v string) *string {
 		return nil
 	}
 	return &v
+}
+
+func normaliserDateNaissance(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", false
+	}
+	if date, err := time.Parse("2006-01-02", v); err == nil {
+		return date.Format("2006-01-02"), true
+	}
+	if date, err := time.Parse("02/01/2006", v); err == nil {
+		return date.Format("2006-01-02"), true
+	}
+	// Filet pour les sessions créées avant le fix : GORM *string gorm:"type:date"
+	// produisait "2006-01-02 15:04:05 +0000 UTC". On extrait les 10 premiers caractères.
+	if len(v) > 10 {
+		if date, err := time.Parse("2006-01-02", v[:10]); err == nil {
+			return date.Format("2006-01-02"), true
+		}
+	}
+	return "", false
 }
 
 // formaterFcfa produit « 8 900 FCFA » pour les messages destinés aux agents.

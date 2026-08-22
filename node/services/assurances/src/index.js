@@ -131,11 +131,16 @@ function routes() {
     }
   }));
 
+  // Le client souscrit lui-même depuis le mobile ; le personnel peut aussi
+  // souscrire pour un client venu en agence.
   r.post('/souscriptions', exigerRole(
-    ROLES.GUICHETIERE, ROLES.DIRECTEUR_AGENCE,
+    ROLES.CLIENT, ROLES.GUICHETIERE, ROLES.DIRECTEUR_AGENCE,
     ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
   ), valider(schemaSouscription), asyncHandler(async (req, res) => {
     const { clientId, compteId, produitId, dureeMois } = req.data;
+    if (req.utilisateur.role === ROLES.CLIENT && req.utilisateur.id !== clientId) {
+      return error(res, 403, "Vous ne pouvez souscrire que pour vous-même", 'NON_AUTORISE');
+    }
 
     try {
       const souscription = await prisma.$transaction(async (tx) => {

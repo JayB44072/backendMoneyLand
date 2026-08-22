@@ -58,7 +58,9 @@ func prochainNumeroCompte(tx *gorm.DB, agenceCode string, produit organisation.C
 // numérotées par signataire, sans quoi le guichet ne saurait pas laquelle
 // manque.
 func documentsRequis(produit organisation.CodeProduit, nombreSignataires int) []string {
-	commun := []string{"cni_recto", "cni_verso", "selfie", "photo_4x4", "plan_localisation"}
+	// plan_localisation est une coordonnée GPS textuelle, pas un fichier scannable.
+	// Elle est stockée dans comptes_bancaires.localisation, pas dans documents_kyc.
+	commun := []string{"cni_recto", "cni_verso", "selfie", "photo_4x4"}
 
 	switch produit {
 	case organisation.ProduitCA:

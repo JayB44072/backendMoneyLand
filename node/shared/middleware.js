@@ -65,7 +65,7 @@ export function valider(schema) {
       return error(
         res,
         400,
-        path ? `${chemin} : ${premier.message}` : premier.message,
+        path ? `${path} : ${premier.message}` : premier.message,
         'DONNEES_INVALIDES',
       );
     }
@@ -119,11 +119,18 @@ export function interne(res, err, contexte) {
  * Prisma renvoie les montants en BigInt, que JSON.stringify ne sait pas
  * sérialiser. On les convertit en nombres : les montants en FCFA restent très
  * en deçà de Number.MAX_SAFE_INTEGER.
+ *
+ * Les taux (DECIMAL en base) arrivent en instances Decimal.js — un objet
+ * interne {s,e,d} que JSON.stringify sérialiserait tel quel si on ne le
+ * convertissait pas explicitement en nombre avant la récursion générique.
  */
 export function serialiser(valeur) {
   if (typeof valeur === 'bigint') return Number(valeur);
   if (Array.isArray(valeur)) return valeur.map(serialiser);
   if (valeur instanceof Date) return valeur.toISOString();
+  if (valeur && typeof valeur === 'object' && typeof valeur.toNumber === 'function') {
+    return valeur.toNumber();
+  }
   if (valeur && typeof valeur === 'object') {
     return Object.fromEntries(Object.entries(valeur).map(([c, v]) => [c, serialiser(v)]));
   }

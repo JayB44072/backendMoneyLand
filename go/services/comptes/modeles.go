@@ -110,6 +110,14 @@ const (
 // pour qu'un numéro de compte réservé ne le reste pas indéfiniment.
 const DelaiPaiement = 48 * time.Hour
 
+// CompteListe enveloppe CompteBancaire avec le nom du titulaire pour la liste
+// du personnel (le nom vient du schéma auth, pas du schéma comptes).
+type CompteListe struct {
+	CompteBancaire
+	ClientPrenom string `json:"clientPrenom"`
+	ClientNom    string `json:"clientNom"`
+}
+
 // CompteBancaire — le solde est en FCFA entiers, jamais en flottant.
 type CompteBancaire struct {
 	ID              uuid.UUID                `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
@@ -135,6 +143,10 @@ type CompteBancaire struct {
 	PaiementAvant     *time.Time `json:"paiementAvant"`
 	PayeLe            *time.Time `json:"payeLe"`
 	ReferencePaiement *string    `gorm:"size:60" json:"referencePaiement"`
+
+	// Coordonnées GPS et adresse transmises par le client depuis l'application
+	// mobile. Ce n'est pas un fichier scannable : c'est une chaîne de texte.
+	Localisation *string `gorm:"type:text" json:"localisation"`
 
 	CreatedAt time.Time  `json:"createdAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`

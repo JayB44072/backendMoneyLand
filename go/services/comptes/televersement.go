@@ -185,6 +185,16 @@ func (s *Serveur) televerserDocument(c *gin.Context) {
 		CheminFichier: relatif,
 	}
 	if res.RowsAffected == 0 {
+		// Aucune ligne pré-inscrite trouvée : on supprime d'abord les éventuelles
+		// lignes vides orphelines (pré-créées avec un compte_id différent ou sans
+		// compte_id) pour ne pas laisser de doublons dans le dossier.
+		delQ := s.db.Where("utilisateur_id = ? AND type_document = ? AND chemin_fichier = ''",
+			utilisateurID, typeDocument)
+		if compteID != nil {
+			delQ = delQ.Where("compte_id = ?", *compteID)
+		}
+		delQ.Delete(&DocumentKyc{})
+
 		if err := s.db.Create(&doc).Error; err != nil {
 			os.Remove(destination)
 			response.Interne(c, err, "televerserDocument/create")

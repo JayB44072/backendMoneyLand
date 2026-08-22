@@ -7,6 +7,7 @@ package main
 import (
 	"log"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,8 +21,17 @@ import (
 func main() {
 	db := bdd.OuvrirOuPanic("transactions")
 
-	if err := db.AutoMigrate(&Transaction{}, &Caisse{}, &SessionCaisse{}); err != nil {
+	if err := db.AutoMigrate(
+		&Transaction{}, &Caisse{}, &SessionCaisse{},
+		&CoffreAgence{}, &MouvementCoffre{}, &DemandeApprovisionnement{},
+	); err != nil {
 		log.Fatalf("fatal: migration failed: %v", err)
+	}
+
+	// Chaque agence démarre avec sa dotation. Sans coffre, aucun retrait ne
+	// pourrait être servi : c'est un prérequis au démarrage, pas une option.
+	if err := initialiserCoffres(db); err != nil {
+		log.Fatalf("fatal: vault seeding failed: %v", err)
 	}
 	if err := idempotence.Migrer(db); err != nil {
 		log.Fatalf("fatal: idempotency migration failed: %v", err)
@@ -44,9 +54,22 @@ func main() {
 		c.JSON(200, gin.H{"service": "transactions", "statut": "ok"})
 	})
 
+	// Mouvements initiés par un autre service, sans session d'utilisateur.
+	// Jamais exposé par la Gateway, qui refuse tout chemin « /interne ».
+	interne := r.Group("/interne", secretInterne())
+	{
+		interne.POST("/mouvements/credit", s.crediterInterne)
+		interne.POST("/mouvements/debit", s.debiterInterne)
+		interne.POST("/coffres/:agenceCode/produit", s.crediterCoffreProduit)
+	}
+
 	api := r.Group("/transactions", jwtauth.Middleware())
 	{
+		// Le client effectue lui-même ses dépôts, retraits et virements
+		// Mobile Money depuis le mobile ; le personnel les saisit au guichet.
+		// L'appartenance du compte est vérifiée dans chaque handler.
 		operations := jwtauth.ExigerRole(
+			organisation.RoleClient,
 			organisation.RoleCaissiere,
 			organisation.RoleDirecteurAgence,
 			organisation.RoleRepresentantDirecteur,
@@ -74,6 +97,34 @@ func main() {
 		api.POST("/:id/validation", dg, s.validerRetrait)
 
 		api.GET("", s.lister)
+
+		// Déclaré après les chemins fixes : sans quoi « /en-attente-validation »
+		// serait capté comme un identifiant.
+		api.GET("/:id", s.detail)
+	}
+
+	// ── Trésorerie ────────────────────────────────────────────────────────
+	// Le coffre d'agence est la référence de liquidités du site : c'est lui
+	// qui sert les retraits et les décaissements de crédit.
+	tresorerie := r.Group("/tresorerie", jwtauth.Middleware())
+	{
+		consultation := jwtauth.ExigerRole(
+			organisation.RoleCaissiere,
+			organisation.RoleGuichetiere,
+			organisation.RoleDirecteurAgence,
+			organisation.RoleRepresentantDirecteur,
+			organisation.RoleDirectionGenerale,
+		)
+		tresorerie.GET("/coffre", consultation, s.etatCoffre)
+		tresorerie.GET("/mouvements", consultation, s.mouvementsCoffre)
+		tresorerie.GET("/demandes", consultation, s.listerDemandesAppro)
+
+		// Vue réseau et arbitrage des fonds : la Direction Générale, ou son
+		// représentant lorsqu'elle est absente.
+		siege := exigerArbitreTresorerie()
+		tresorerie.GET("/coffres", siege, s.listerCoffres)
+		tresorerie.POST("/demandes/:id/traitement", siege, s.traiterDemandeAppro)
+		tresorerie.POST("/coffres/:agenceCode/ajustement", siege, s.ajusterCoffre)
 	}
 
 	// ── Caisses ───────────────────────────────────────────────────────────
@@ -101,6 +152,21 @@ func main() {
 			organisation.RoleDirectionGenerale,
 		), s.creerCaisse)
 	}
+
+	// Filet de sécurité : les opérations gelées repartent normalement dès
+	// l'approvisionnement ou le dépôt qui renfloue le coffre. Ce balayage
+	// rattrape les cas où les fonds sont arrivés autrement — ajustement
+	// d'inventaire, reprise après une coupure du service — pour qu'aucun
+	// client ne reste en attente d'un déclencheur qui n'est jamais venu.
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			for _, agence := range organisation.Agences {
+				s.rejouerOperationsGelees(agence.Code)
+			}
+		}
+	}()
 
 	port := os.Getenv("PORT")
 	if port == "" {

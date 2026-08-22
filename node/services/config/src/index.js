@@ -93,7 +93,38 @@ const schemaNotificationInterne = z.object({
 });
 
 /**
+ * Canal Android correspondant au type de notification.
+ *
+ * Le canal porte l'importance et la vibration : sans lui, un push reçu alors
+ * que l'application est fermée retombe sur le canal par défaut, et une alerte
+ * de sécurité arrive aussi discrètement qu'une nouveauté produit. Les trois
+ * noms doivent rester alignés sur ceux déclarés côté mobile dans
+ * `serviceNotifications.ts` — un canal inconnu est ignoré par Android.
+ */
+function canalDe(type) {
+  switch (type) {
+    case 'transaction':
+    case 'compte':
+    case 'credit':
+    case 'epargne':
+      return 'transactions';
+    case 'securite':
+      return 'securite';
+    default:
+      return 'general';
+  }
+}
+
+/**
  * Envoie le push Expo vers tous les appareils de l'utilisateur.
+ *
+ * Une notification, un envoi. Les messages ne sont regroupés que par appareil
+ * d'un même destinataire — un sociétaire qui a l'application sur son
+ * téléphone et sa tablette la reçoit sur les deux. Deux notifications
+ * distinctes ne sont jamais fusionnées, et aucune clé de regroupement n'est
+ * posée : sur un fil de tontine actif, chacune doit rester lisible
+ * séparément plutôt que d'écraser la précédente.
+ *
  * Un échec de push n'est jamais bloquant : la notification reste lisible
  * dans l'application.
  */
@@ -113,6 +144,10 @@ async function envoyerPushExpo(utilisateurId, titre, message, data) {
       body: message,
       data: data ?? {},
       sound: 'default',
+      channelId: canalDe(data?.type),
+      // Une alerte de sécurité doit réveiller l'écran ; le reste peut
+      // attendre le prochain déverrouillage sans vider la batterie.
+      priority: data?.type === 'securite' ? 'high' : 'default',
     }));
 
     const rep = await fetch('https://exp.host/--/api/v2/push/send', {

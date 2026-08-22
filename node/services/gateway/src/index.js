@@ -40,6 +40,10 @@ const ROUTAGE = [
   ['/comptes',      'comptes'],
   ['/clients',      'comptes'],
   ['/transactions', 'transactions'],
+  // Caisses des caissières et coffres d'agence : servis par le même
+  // service que les transactions, puisque ce sont les mêmes espèces.
+  ['/caisses',      'transactions'],
+  ['/tresorerie',   'transactions'],
   ['/credits',      'credits'],
   ['/cotisations',  'cotisations'],
   ['/assurances',   'assurances'],
@@ -163,20 +167,36 @@ app.get('/sante/services', async (_req, res) => {
 function proxy(cible, req, res) {
   return new Promise((resolve) => {
     const u = new URL(cible);
-    const corps = ['GET', 'HEAD'].includes(req.method) ? null : JSON.stringify(req.body);
+    const sansCors = ['GET', 'HEAD'].includes(req.method);
+    const estMultipart = (req.headers['content-type'] || '').startsWith('multipart/');
+
+    // Les requêtes multipart (téléversement de fichiers) sont pipées brutes :
+    // express.json() ne les consomme pas et le backend a besoin du boundary.
+    // Les requêtes JSON passent par le chemin habituel (parse + re-sérialise).
+    const corps = (sansCors || estMultipart) ? null : JSON.stringify(req.body);
+
+    const entetes = {
+      ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+      ...(req.headers['x-agence-code'] ? { 'x-agence-code': req.headers['x-agence-code'] } : {}),
+      ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}),
+    };
+    if (estMultipart) {
+      // Transmettre le Content-Type avec son boundary tel quel.
+      entetes['content-type'] = req.headers['content-type'];
+      if (req.headers['content-length']) entetes['content-length'] = req.headers['content-length'];
+    } else if (!sansCors) {
+      entetes['content-type'] = 'application/json';
+      if (corps) entetes['content-length'] = String(Buffer.byteLength(corps));
+    }
+
     const opts = {
       hostname: u.hostname,
       port: u.port || (u.protocol === 'https:' ? 443 : 80),
       path: u.pathname + (u.search || ''),
       method: req.method,
-      headers: {
-        'content-type': 'application/json',
-        ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
-        ...(req.headers['x-agence-code'] ? { 'x-agence-code': req.headers['x-agence-code'] } : {}),
-        ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}),
-        ...(corps ? { 'content-length': Buffer.byteLength(corps) } : {}),
-      },
+      headers: entetes,
     };
+
     const lib = u.protocol === 'https:' ? https : http;
     const preq = lib.request(opts, (presp) => {
       res.status(presp.statusCode);
@@ -191,13 +211,18 @@ function proxy(cible, req, res) {
       res.status(503).json({ message: 'Service temporairement indisponible.', code: 'SERVICE_INDISPONIBLE' });
       resolve();
     });
-    preq.setTimeout(30_000, () => {
+    preq.setTimeout(60_000, () => {
       preq.destroy();
       res.status(504).json({ message: 'Le serveur met trop de temps à répondre. Réessayez.', code: 'TIMEOUT' });
       resolve();
     });
-    if (corps) preq.write(corps);
-    preq.end();
+
+    if (estMultipart) {
+      req.pipe(preq);
+    } else {
+      if (corps) preq.write(corps);
+      preq.end();
+    }
   });
 }
 

@@ -44,7 +44,7 @@ type Utilisateur struct {
 	Nom    string `gorm:"size:100" json:"nom"`
 	Racine string `gorm:"size:20;uniqueIndex" json:"racine"`
 
-	// NumeroSocietaire est l'identifiant attribué par MoneyLand à l'inscription
+	// NumeroSocietaire est l'identifiant attribué par MyMOFI à l'inscription
 	// (ML-BSA-2026-0042). Il ne dit rien de la qualité de membre : celle-ci
 	// dépend des parts sociales acquises, pas de l'ancienneté.
 	NumeroSocietaire *string `gorm:"size:20;uniqueIndex" json:"numeroSocietaire"`
@@ -55,7 +55,7 @@ type Utilisateur struct {
 	Niu *string `gorm:"size:30;index" json:"niu"`
 
 	PhotoProfil   *string `gorm:"size:500" json:"photoProfil"`
-	DateNaissance *string `gorm:"type:date" json:"dateNaissance"`
+	DateNaissance *time.Time `gorm:"type:date" json:"-"`
 	LieuNaissance *string `gorm:"size:150" json:"lieuNaissance"`
 	Nationalite   *string `gorm:"size:100" json:"nationalite"`
 	Profession    *string `gorm:"size:150" json:"profession"`
@@ -111,8 +111,8 @@ type Session struct {
 
 	// Empreinte SHA-256 du jeton de rafraîchissement — jamais le jeton lui-même,
 	// qui n'existe en clair que dans l'application cliente.
-	JetonRafraichissement    *string `gorm:"size:64"`
-	RafraichissementExpireLe *time.Time
+	JetonRafraichissement    *string    `gorm:"size:64;uniqueIndex"`
+	RafraichissementExpireLe *time.Time `gorm:"index"`
 	// Date de consommation : un jeton présenté deux fois trahit un vol.
 	UtiliseLe *time.Time
 
@@ -142,6 +142,8 @@ type UtilisateurPublic struct {
 	Telephone        string             `json:"telephone"`
 	Email            *string            `json:"email"`
 	NomComplet       string             `json:"nomComplet"`
+	Prenom           string             `json:"prenom"`
+	Nom              string             `json:"nom"`
 	Role             *organisation.Role `json:"role"`
 	AgenceCode       string             `json:"agenceCode"`
 	Actif            bool               `json:"actif"`
@@ -149,20 +151,36 @@ type UtilisateurPublic struct {
 	NumeroSocietaire *string            `json:"numeroSocietaire"`
 	Niu              *string            `json:"niu"`
 	PhotoProfil      *string            `json:"photoProfil"`
+	DateNaissance    *string            `json:"dateNaissance"`
+	CreatedAt        time.Time          `json:"createdAt"`
 
 	// Parts sociales acquises et qualité qui en découle. Renseignées par
 	// enrichirQualite : versPublic seul ne peut pas les connaître, elles vivent
 	// dans le schéma cotisations.
 	PartsSociales int64  `json:"partsSociales"`
 	Qualite       string `json:"qualite"`
+
+	// Restriction posée par l'agence. Le serveur refuse déjà toute écriture
+	// pour un client restreint ; l'application a besoin de le savoir pour
+	// désactiver les boutons plutôt que de laisser le sociétaire saisir une
+	// opération entière avant de se voir opposer un refus.
+	EnLectureSeule   bool    `json:"enLectureSeule"`
+	MotifRestriction *string `json:"motifRestriction"`
 }
 
 func versPublic(u Utilisateur) UtilisateurPublic {
+	var dateNaissanceStr *string
+	if u.DateNaissance != nil {
+		s := u.DateNaissance.Format("2006-01-02")
+		dateNaissanceStr = &s
+	}
 	return UtilisateurPublic{
 		ID:               u.ID,
 		Telephone:        u.Telephone,
 		Email:            u.Email,
 		NomComplet:       u.NomComplet(),
+		Prenom:           u.Prenom,
+		Nom:              u.Nom,
 		Role:             u.Role,
 		AgenceCode:       u.AgenceCode,
 		Actif:            u.Actif,
@@ -170,6 +188,10 @@ func versPublic(u Utilisateur) UtilisateurPublic {
 		NumeroSocietaire: u.NumeroSocietaire,
 		Niu:              u.Niu,
 		PhotoProfil:      u.PhotoProfil,
+		DateNaissance:    dateNaissanceStr,
+		CreatedAt:        u.CreatedAt,
+		EnLectureSeule:   u.EnLectureSeule(),
+		MotifRestriction: u.MotifRestriction,
 		// Par défaut usager : sans part sociale connue, on ne promet jamais la
 		// qualité de membre. enrichirQualite corrige au besoin.
 		Qualite: string(organisation.Qualite(0)),

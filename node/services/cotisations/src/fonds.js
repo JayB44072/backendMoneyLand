@@ -34,14 +34,30 @@ const gestion = exigerRole(
   ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
 );
 
+// Le client contribue et demande une aide lui-même depuis le mobile ; le
+// personnel peut aussi le faire pour lui au guichet.
+const contribution = exigerRole(
+  ROLES.CLIENT, ROLES.GUICHETIERE, ROLES.DIRECTEUR_AGENCE,
+  ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
+);
+
+function refuserSiAutrui(req, res, clientIdCible) {
+  if (req.utilisateur.role === ROLES.CLIENT && req.utilisateur.id !== clientIdCible) {
+    error(res, 403, "Vous ne pouvez agir que pour vous-même", 'NON_AUTORISE');
+    return true;
+  }
+  return false;
+}
+
 export function routesFonds(prisma) {
   const r = Router();
   r.use(authentifier);
 
   // ─── Contributions ────────────────────────────────────────────────────────
 
-  r.post('/contributions', gestion, valider(schemaContribution), asyncHandler(async (req, res) => {
+  r.post('/contributions', contribution, valider(schemaContribution), asyncHandler(async (req, res) => {
     const { clientId, montant: mnt, type } = req.data;
+    if (refuserSiAutrui(req, res, clientId)) return;
 
     try {
       const contribution = await prisma.contributionFonds.create({
@@ -80,8 +96,9 @@ export function routesFonds(prisma) {
 
   // ─── Demandes d'aide ──────────────────────────────────────────────────────
 
-  r.post('/demandes', gestion, valider(schemaDemande), asyncHandler(async (req, res) => {
+  r.post('/demandes', contribution, valider(schemaDemande), asyncHandler(async (req, res) => {
     const { clientId, motif, montantDemande } = req.data;
+    if (refuserSiAutrui(req, res, clientId)) return;
 
     try {
       const demande = await prisma.$transaction(async (tx) => {

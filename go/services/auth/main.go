@@ -40,7 +40,9 @@ func main() {
 
 	// Reprise après panique, en-têtes défensifs, limitation de débit et
 	// bornage du corps. Posé avant toute route.
-	securite.Appliquer(r, securite.Options{RequetesParMinute: 120})
+	// La photo de profil (jusqu'à 4 Mo) a besoin de plus que la marge par
+	// défaut de 2 Mo, qui suffisait tant que ce service n'acceptait que du JSON.
+	securite.Appliquer(r, securite.Options{RequetesParMinute: 120, TailleMaxOctets: 5 << 20})
 
 	// Endpoint interne service-à-service — aucun JWT, secret partagé uniquement.
 	r.GET("/interne/ids-chefs-agence", s.listeIDsChefAgenceInterne)
@@ -60,6 +62,12 @@ func main() {
 		// peut donc pas s'authentifier avec. C'est le jeton de rafraîchissement
 		// lui-même qui fait foi.
 		pub.POST("/rafraichir", s.rafraichir)
+
+		// Servie sans jeton : un portrait de profil n'a pas la sensibilité
+		// d'une pièce KYC, et exiger un jeton compliquerait son affichage
+		// dans un simple <img>/<Image> côté desktop et mobile. L'identifiant
+		// est un UUID aléatoire, non énumérable.
+		pub.GET("/photo/:id", s.fichierPhotoProfil)
 	}
 
 	// Routes authentifiées.
@@ -68,6 +76,10 @@ func main() {
 		priv.POST("/deconnexion", s.deconnexion)
 		priv.GET("/moi", s.moi)
 		priv.POST("/verifier-mot-de-passe", s.verifierMotDePasse)
+
+		// Dépôt de la photo de profil — client ou personnel, chacun ne
+		// modifie que la sienne (l'ID vient du jeton, jamais de l'URL).
+		priv.POST("/moi/photo", s.deposerPhotoProfil)
 
 		// Révélation du code PIN d'un client : Direction Générale seule, et
 		// seulement après avoir ressaisi son propre mot de passe.

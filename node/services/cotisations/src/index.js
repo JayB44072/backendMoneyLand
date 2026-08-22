@@ -12,6 +12,7 @@ import { routesCollectes } from './collectes.js';
 import { routesParts } from './parts.js';
 import { routesFonds } from './fonds.js';
 import { routesTontines } from './tontines.js';
+import { demarrerBalayageTontines } from './tontines-echeances.js';
 
 const prisma = new PrismaClient();
 const app = express();
@@ -31,6 +32,11 @@ app.use('/cotisations/tontines', routesTontines(prisma));
 app.use(gestionnaireErreurs);
 
 const port = process.env.PORT || 8086;
+// Les échéances des tontines ne dépendent d'aucun geste humain : démarrage
+// après le délai d'invitation, versement de la cagnotte et pénalités à la fin
+// de chaque tour. Sans ce balayage, une tontine resterait figée au premier tour.
+demarrerBalayageTontines(prisma);
+
 const serveur = app.listen(port, () => {
   console.log(`cotisations service listening on :${port}`);
 });

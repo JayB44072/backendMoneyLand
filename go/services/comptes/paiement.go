@@ -171,7 +171,7 @@ func (s *Serveur) enregistrerPaiement(c *gin.Context) {
 		UtilisateurID: compte.UtilisateurID,
 		Titre:         "Compte activé",
 		Message: "Votre règlement est enregistré. Le compte " + compte.NumeroCompte +
-			" est maintenant actif. Bienvenue chez MoneyLand Finances.",
+			" est maintenant actif. Bienvenue chez MyMofi.",
 		Type:    notification.TypeCompte,
 		CibleID: &compte.ID,
 		Lien:    "/comptes",

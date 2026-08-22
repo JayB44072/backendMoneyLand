@@ -60,7 +60,12 @@ func TestNormalisationConvergente(t *testing.T) {
 func TestDocumentsRequisParProduit(t *testing.T) {
 	// Une pièce oubliée dans cette liste ne serait jamais réclamée au client,
 	// et le dossier partirait en validation incomplet.
-	commun := []string{"cni_recto", "cni_verso", "selfie", "photo_4x4", "plan_localisation"}
+	//
+	// Le plan de localisation n'en fait pas partie : c'est une coordonnée GPS
+	// relevée à l'inscription, pas un document à scanner. L'y laisser créait
+	// une pièce que le mobile ne pouvait jamais déposer, et qui bloquait donc
+	// toute transmission au chef d'agence.
+	commun := []string{"cni_recto", "cni_verso", "selfie", "photo_4x4"}
 
 	cas := []struct {
 		produit organisation.CodeProduit

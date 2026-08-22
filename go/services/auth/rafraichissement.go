@@ -131,7 +131,11 @@ func (s *Serveur) rafraichir(c *gin.Context) {
 	}
 
 	maintenant := time.Now()
-	expireRafraichissement := session.RafraichissementExpireLe
+	// Fenêtre glissante : chaque rafraîchissement prolonge la session d'une
+	// durée complète. L'utilisateur doit seulement se reconnecter après une
+	// inactivité prolongée, pas en milieu de journée.
+	nouvelleExpiry := maintenant.Add(jwtauth.DureeRafraichissement)
+	expireRafraichissement := &nouvelleExpiry
 
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		// L'ancienne session est marquée consommée : elle sert de témoin si le

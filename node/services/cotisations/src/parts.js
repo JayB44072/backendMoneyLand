@@ -24,7 +24,7 @@ const schemaDividende = z.object({
 });
 
 const gestion = exigerRole(
-  ROLES.GUICHETIERE, ROLES.CAISSIERE,
+  ROLES.CLIENT, ROLES.GUICHETIERE, ROLES.CAISSIERE,
   ROLES.DIRECTEUR_AGENCE, ROLES.REPRESENTANT_DIRECTEUR, ROLES.DIRECTION_GENERALE,
 );
 
@@ -57,6 +57,9 @@ export function routesParts(prisma) {
 
   r.post('/', gestion, valider(schemaSouscription), asyncHandler(async (req, res) => {
     const { clientId, nombreParts } = req.data;
+    if (req.utilisateur.role === ROLES.CLIENT && req.utilisateur.id !== clientId) {
+      return error(res, 403, "Vous ne pouvez souscrire que pour vous-même", 'NON_AUTORISE');
+    }
 
     try {
       const souscription = await prisma.$transaction(async (tx) => {

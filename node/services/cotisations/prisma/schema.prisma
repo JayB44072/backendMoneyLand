@@ -268,10 +268,20 @@ enum FrequenceTontine {
 }
 
 enum StatutTontine {
+  // Les invitations sont parties, le délai de réponse court encore. La
+  // tontine ne prélève rien tant qu'elle n'est pas active.
   en_attente
   active
   terminee
   annulee
+
+  @@schema("cotisations")
+}
+
+enum StatutInvitation {
+  en_attente
+  accepte
+  refuse
 
   @@schema("cotisations")
 }
@@ -289,13 +299,31 @@ model Tontine {
   statut     StatutTontine @default(en_attente)
   agenceCode String        @map("agence_code") @db.VarChar(20)
 
+  // Fin du délai laissé aux invités pour se prononcer. Passé cette date, la
+  // tontine démarre avec ceux qui ont accepté ; les autres sont écartés.
+  invitationsJusqua DateTime? @map("invitations_jusqua")
+
+  // Date à laquelle la cagnotte du tour en cours revient au bénéficiaire. Le
+  // versement est calendaire : même si tous ont cotisé le premier jour, le
+  // bénéficiaire perçoit à l'échéance convenue.
+  echeanceTour DateTime? @map("echeance_tour")
+
+  // Pénalité de retard, en pourcentage de la mise. Figée à la création : une
+  // révision ultérieure ne doit pas s'appliquer à un contrat déjà accepté.
+  tauxPenalite     Int @default(8) @map("taux_penalite")
+  tauxPartMembres  Int @default(5) @map("taux_part_membres")
+  tauxPartAgence   Int @default(3) @map("taux_part_agence")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   membres     MembreTontine[]
   cotisations CotisationTontine[]
+  penalites   PenaliteTontine[]
+  messages    MessageTontine[]
 
   @@index([createurId])
+  @@index([statut, echeanceTour])
   @@map("tontines")
   @@schema("cotisations")
 }
@@ -309,12 +337,21 @@ model MembreTontine {
   ordreReception Int?    @map("ordre_reception")
   aRecu          Boolean @default(false) @map("a_recu")
 
+  // Nul n'entre dans une tontine sans avoir lu ses clauses et les avoir
+  // acceptées : la mise, la fréquence, l'échéance et la pénalité de retard
+  // engagent son argent.
+  statutInvitation StatutInvitation @default(en_attente) @map("statut_invitation")
+  inviteLe         DateTime         @default(now()) @map("invite_le")
+  reponduLe        DateTime?        @map("repondu_le")
+
   createdAt DateTime @default(now()) @map("created_at")
 
   tontine     Tontine             @relation(fields: [tontineId], references: [id])
   cotisations CotisationTontine[]
+  penalites   PenaliteTontine[]
 
   @@unique([tontineId, clientId])
+  @@index([clientId, statutInvitation])
   @@map("membres_tontine")
   @@schema("cotisations")
 }
@@ -336,6 +373,13 @@ model CotisationTontine {
   montant    BigInt
   statut     StatutCotisationTontine @default(en_attente)
 
+  // Compte réellement débité. Le membre choisit lequel de ses comptes
+  // alimente sa cotisation ; sans cette trace, un litige serait
+  // ininstruisible.
+  compteDebiteId String?   @map("compte_debite_id") @db.Uuid
+  referenceDebit String?   @map("reference_debit") @db.VarChar(40)
+  payeLe         DateTime? @map("paye_le")
+
   createdAt DateTime @default(now()) @map("created_at")
 
   tontine Tontine       @relation(fields: [tontineId], references: [id])
@@ -343,5 +387,76 @@ model CotisationTontine {
 
   @@unique([tontineId, membreId, numeroTour])
   @@map("cotisations_tontine")
+  @@schema("cotisations")
+}
+
+/// Pénalité appliquée à un membre qui n'a pas cotisé avant l'échéance du tour.
+///
+/// Le montant se répartit en deux : une part revient aux membres qui ont payé
+/// à temps — c'est ce qui donne son sens à la sanction — et une part revient à
+/// l'agence du créateur, en rémunération de la tenue du groupe. Les deux parts
+/// sont conservées séparément pour que le partage reste vérifiable.
+model PenaliteTontine {
+  id        String @id @default(uuid()) @db.Uuid
+  tontineId String @map("tontine_id") @db.Uuid
+  membreId  String @map("membre_id") @db.Uuid
+
+  numeroTour Int    @map("numero_tour")
+  montant    BigInt
+
+  partMembres BigInt @map("part_membres")
+  partAgence  BigInt @map("part_agence")
+
+  // Renseigné quand la pénalité a effectivement été prélevée au retardataire.
+  // Tant qu'il est nul, le prélèvement sera retenté : un compte trop maigre
+  // au moment de la clôture ne doit pas effacer la dette.
+  preleveLe DateTime? @map("preleve_le")
+
+  // Renseigné quand la part revenant aux membres a effectivement été versée.
+  repartieLe DateTime? @map("repartie_le")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tontine Tontine       @relation(fields: [tontineId], references: [id])
+  membre  MembreTontine @relation(fields: [membreId], references: [id])
+
+  @@unique([tontineId, membreId, numeroTour])
+  @@map("penalites_tontine")
+  @@schema("cotisations")
+}
+
+/// Fil de discussion du groupe.
+///
+/// Une tontine se tient autant par la parole que par les versements : on
+/// rappelle une échéance, on explique un retard, on convient d'un report.
+/// Sans espace prévu pour cela, ces échanges partent sur WhatsApp et le
+/// groupe perd la trace de ce qui a été convenu — au moment précis où un
+/// litige la réclamerait.
+///
+/// Les messages ne sont pas modifiables : dans un groupe d'argent, un propos
+/// réécrit après coup vaut moins que pas de propos du tout.
+model MessageTontine {
+  id        String @id @default(uuid()) @db.Uuid
+  tontineId String @map("tontine_id") @db.Uuid
+
+  /// Auteur, désigné par son identifiant de sociétaire. On ne stocke pas son
+  /// nom : il changerait ici sans changer là-bas.
+  ///
+  /// Nul pour les messages du système, qui n'émanent de personne — leur
+  /// attribuer un membre laisserait croire qu'il les a écrits.
+  auteurId String? @map("auteur_id") @db.Uuid
+
+  /// Message écrit par un membre, ou trace posée par le système lors d'un
+  /// événement du groupe (démarrage, clôture d'un tour, pénalité).
+  systeme Boolean @default(false)
+
+  texte String @db.VarChar(1000)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tontine Tontine @relation(fields: [tontineId], references: [id])
+
+  @@index([tontineId, createdAt])
+  @@map("messages_tontine")
   @@schema("cotisations")
 }

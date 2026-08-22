@@ -13,6 +13,7 @@ import (
 
 	"github.com/moneyland/mymofi/shared/audit"
 	"github.com/moneyland/mymofi/shared/jwtauth"
+	"github.com/moneyland/mymofi/shared/notification"
 	"github.com/moneyland/mymofi/shared/organisation"
 	"github.com/moneyland/mymofi/shared/response"
 )
@@ -109,6 +110,12 @@ type requeteDepot struct {
 	CompteID    string `json:"compteId" binding:"required"`
 	Montant     int64  `json:"montant" binding:"required,gt=0"`
 	Description string `json:"description"`
+	// Renseignés quand l'argent transite par Mobile Money. Conservés tels
+	// quels : c'est la seule trace permettant de rapprocher l'opération de
+	// celle de l'opérateur en cas de contestation.
+	OperateurMobile  string `json:"operateurMobile"`
+	Telephone        string `json:"telephone"`
+	ReferenceExterne string `json:"referenceExterne"`
 }
 
 func (s *Serveur) depot(c *gin.Context) {
@@ -135,7 +142,12 @@ func (s *Serveur) depot(c *gin.Context) {
 		if compte.Statut != "actif" {
 			return errMetier{400, "Ce compte n'est pas actif : aucune opération n'est possible", "COMPTE_INACTIF"}
 		}
-		if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
+		if claims.Role == organisation.RoleClient {
+			// Le client dépose sur son propre compte, jamais sur celui d'un tiers.
+			if compte.UtilisateurID != claims.UtilisateurID {
+				return errMetier{403, "Vous ne pouvez déposer que sur votre propre compte", "NON_AUTORISE"}
+			}
+		} else if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Ce compte appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
 		}
 		if err := refuserSiClientRestreint(tx, compte.UtilisateurID); err != nil {
@@ -155,19 +167,26 @@ func (s *Serveur) depot(c *gin.Context) {
 			return err
 		}
 
+		canal := CanalGuichet
+		if claims.Role == organisation.RoleClient {
+			canal = CanalMobileMoney
+		}
 		nouveauSolde := compte.Solde + req.Montant
 		transaction = Transaction{
-			Reference:   reference,
-			CompteID:    compteID,
-			Type:        TxDepot,
-			Canal:       CanalGuichet,
-			Statut:      TxConfirme,
-			Montant:     req.Montant,
-			SoldeAvant:  compte.Solde,
-			SoldeApres:  nouveauSolde,
-			Description: optionnel(req.Description),
-			AgenceCode:  claims.AgenceCode,
-			EffectuePar: claims.UtilisateurID,
+			Reference:        reference,
+			CompteID:         compteID,
+			Type:             TxDepot,
+			Canal:            canal,
+			Statut:           TxConfirme,
+			Montant:          req.Montant,
+			SoldeAvant:       compte.Solde,
+			SoldeApres:       nouveauSolde,
+			Description:      optionnel(req.Description),
+			OperateurMobile:  optionnel(req.OperateurMobile),
+			TelephoneMobile:  optionnel(req.Telephone),
+			ReferenceExterne: optionnel(req.ReferenceExterne),
+			AgenceCode:       claims.AgenceCode,
+			EffectuePar:      claims.UtilisateurID,
 		}
 		if session != nil {
 			transaction.SessionCaisseID = &session.ID
@@ -179,8 +198,12 @@ func (s *Serveur) depot(c *gin.Context) {
 		if err := majSolde(tx, compteID, nouveauSolde); err != nil {
 			return err
 		}
-		// Les espèces entrent dans la caisse.
+		// Les espèces entrent dans la caisse et dans le coffre de l'agence.
 		if err := crediterCaisse(tx, session, req.Montant); err != nil {
+			return err
+		}
+		if _, err := bougerCoffre(tx, claims.AgenceCode, CoffreDepot, MouvementEntree,
+			req.Montant, "Dépôt "+reference, &transaction.ID, claims.UtilisateurID); err != nil {
 			return err
 		}
 
@@ -203,6 +226,12 @@ func (s *Serveur) depot(c *gin.Context) {
 		return
 	}
 
+	// Ces espèces renflouent le coffre : une opération gelée faute de
+	// liquidités peut peut-être repartir maintenant. Attendre l'approvisionnement
+	// du siège alors que l'argent vient d'entrer ferait patienter un client
+	// pour rien. Hors transaction, une fois le dépôt bien enregistré.
+	s.rejouerOperationsGelees(claims.AgenceCode)
+
 	response.Cree(c, transaction)
 }
 
@@ -212,6 +241,10 @@ type requeteRetrait struct {
 	CompteID    string `json:"compteId" binding:"required"`
 	Montant     int64  `json:"montant" binding:"required,gt=0"`
 	Description string `json:"description"`
+	// Voir requeteDepot : mêmes informations Mobile Money, même raison.
+	OperateurMobile  string `json:"operateurMobile"`
+	Telephone        string `json:"telephone"`
+	ReferenceExterne string `json:"referenceExterne"`
 }
 
 func (s *Serveur) retrait(c *gin.Context) {
@@ -232,6 +265,11 @@ func (s *Serveur) retrait(c *gin.Context) {
 	seuil := s.seuilRetraitDG()
 	attenteValidation := req.Montant > seuil
 
+	// Renseignés dans la transaction, exploités après le commit : les
+	// notifications ne doivent partir que si l'écriture a réellement abouti.
+	var coffreGele bool
+	var manqueGele int64
+
 	var transaction Transaction
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		compte, err := chargerCompteVerrouille(tx, compteID)
@@ -241,7 +279,11 @@ func (s *Serveur) retrait(c *gin.Context) {
 		if compte.Statut != "actif" {
 			return errMetier{400, "Ce compte n'est pas actif : aucune opération n'est possible", "COMPTE_INACTIF"}
 		}
-		if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
+		if claims.Role == organisation.RoleClient {
+			if compte.UtilisateurID != claims.UtilisateurID {
+				return errMetier{403, "Vous ne pouvez retirer que depuis votre propre compte", "NON_AUTORISE"}
+			}
+		} else if claims.Role != organisation.RoleDirectionGenerale && compte.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Ce compte appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
 		}
 		if err := refuserSiClientRestreint(tx, compte.UtilisateurID); err != nil {
@@ -268,14 +310,21 @@ func (s *Serveur) retrait(c *gin.Context) {
 			return err
 		}
 
+		canal := CanalGuichet
+		if claims.Role == organisation.RoleClient {
+			canal = CanalMobileMoney
+		}
 		transaction = Transaction{
 			Reference:           reference,
 			CompteID:            compteID,
 			Type:                TxRetrait,
-			Canal:               CanalGuichet,
+			Canal:               canal,
 			Montant:             req.Montant,
 			SoldeAvant:          compte.Solde,
 			Description:         optionnel(req.Description),
+			OperateurMobile:     optionnel(req.OperateurMobile),
+			TelephoneMobile:     optionnel(req.Telephone),
+			ReferenceExterne:    optionnel(req.ReferenceExterne),
 			NecessiteValidation: attenteValidation,
 			AgenceCode:          claims.AgenceCode,
 			EffectuePar:         claims.UtilisateurID,
@@ -294,19 +343,52 @@ func (s *Serveur) retrait(c *gin.Context) {
 				return err
 			}
 		} else {
-			nouveauSolde := compte.Solde - req.Montant
-			transaction.Statut = TxConfirme
-			transaction.SoldeApres = nouveauSolde
-			if err := tx.Create(&transaction).Error; err != nil {
+			// Le coffre de l'agence doit pouvoir servir les billets. S'il ne
+			// le peut pas, on ne refuse pas le client : l'opération est gelée,
+			// le siège est sollicité, et elle repartira toute seule dès
+			// l'approvisionnement.
+			coffre, err := chargerCoffreVerrouille(tx, claims.AgenceCode)
+			if err != nil {
 				return err
 			}
-			if err := majSolde(tx, compteID, nouveauSolde); err != nil {
-				return err
-			}
-			// Les espèces quittent la caisse. Un retrait en attente de
-			// validation DG ne la touche pas encore : l'argent est toujours là.
-			if err := debiterCaisse(tx, session, req.Montant); err != nil {
-				return err
+
+			if coffre.Solde < req.Montant {
+				transaction.Statut = TxEnAttenteFonds
+				transaction.SoldeApres = compte.Solde
+				if err := tx.Create(&transaction).Error; err != nil {
+					return err
+				}
+
+				manque := req.Montant - coffre.Solde
+				if _, _, err := ouvrirDemandeAppro(tx, claims.AgenceCode,
+					manque+DotationAgence, OrigineOperation,
+					"Retrait de "+formaterFcfa(req.Montant)+" en attente de liquidités"); err != nil {
+					return err
+				}
+				coffreGele = true
+				manqueGele = manque
+			} else {
+				nouveauSolde := compte.Solde - req.Montant
+				transaction.Statut = TxConfirme
+				transaction.SoldeApres = nouveauSolde
+				if err := tx.Create(&transaction).Error; err != nil {
+					return err
+				}
+				if err := majSolde(tx, compteID, nouveauSolde); err != nil {
+					return err
+				}
+				// Les espèces quittent la caisse et le coffre. Un retrait en
+				// attente de validation DG ne les touche pas encore :
+				// l'argent est toujours là.
+				if err := debiterCaisse(tx, session, req.Montant); err != nil {
+					return err
+				}
+				restant, err := bougerCoffre(tx, claims.AgenceCode, CoffreRetrait, MouvementSortie,
+					req.Montant, "Retrait "+reference, &transaction.ID, claims.UtilisateurID)
+				if err != nil {
+					return err
+				}
+				surveillerSeuil(tx, restant)
 			}
 		}
 
@@ -330,6 +412,44 @@ func (s *Serveur) retrait(c *gin.Context) {
 	if err != nil {
 		repondreErreur(c, err, "retrait")
 		return
+	}
+
+	if coffreGele {
+		nom := nomAgence(claims.AgenceCode)
+		notifierSiege("Retrait bloqué faute de liquidités",
+			nom+" ne peut pas servir un retrait de "+formaterFcfa(transaction.Montant)+
+				" — il manque "+formaterFcfa(manqueGele)+".", "/tresorerie")
+		notifierAgence(claims.AgenceCode, "Retrait en attente de fonds",
+			"Un retrait de "+formaterFcfa(transaction.Montant)+
+				" attend un approvisionnement du siège.", "/tresorerie")
+
+		// Le client apprend que sa demande suit son cours, sans qu'on lui
+		// dise que l'agence manque d'espèces : l'état de la trésorerie est
+		// une information interne, et l'annoncer entretiendrait une
+		// inquiétude sur la solidité de l'établissement.
+		var titulaire CompteLecture
+		if err := s.db.First(&titulaire, "id = ?", transaction.CompteID).Error; err == nil {
+			notification.Envoyer(notification.Notification{
+				UtilisateurID: titulaire.UtilisateurID,
+				Titre:         "Demande de retrait en attente",
+				Message: "Votre demande de retrait de " + formaterFcfa(transaction.Montant) +
+					" est en cours de traitement. Votre compte n'a pas été débité : " +
+					"vous serez prévenu dès qu'elle sera finalisée.",
+				Type:    notification.TypeTransaction,
+				CibleID: &transaction.ID,
+			})
+		}
+	}
+
+	// Un retrait au-delà du seuil ne part pas tout seul : la Direction
+	// Générale doit le voir arriver pour pouvoir trancher, sans avoir à
+	// surveiller l'écran de validation en permanence.
+	if attenteValidation {
+		notifierSiege("Retrait à valider",
+			nomAgence(claims.AgenceCode)+" a saisi un retrait de "+
+				formaterFcfa(transaction.Montant)+", au-delà du seuil de "+
+				formaterFcfa(seuil)+". Votre validation est attendue.",
+			"/transactions/validation")
 	}
 
 	response.Cree(c, transaction)
@@ -397,7 +517,11 @@ func (s *Serveur) virement(c *gin.Context) {
 		if destination.Statut != "actif" {
 			return errMetier{400, "Le compte destinataire n'est pas actif", "COMPTE_INACTIF"}
 		}
-		if claims.Role != organisation.RoleDirectionGenerale && source.AgenceCode != claims.AgenceCode {
+		if claims.Role == organisation.RoleClient {
+			if source.UtilisateurID != claims.UtilisateurID {
+				return errMetier{403, "Vous ne pouvez virer que depuis votre propre compte", "NON_AUTORISE"}
+			}
+		} else if claims.Role != organisation.RoleDirectionGenerale && source.AgenceCode != claims.AgenceCode {
 			return errMetier{403, "Le compte source appartient à une autre agence", "AGENCE_NON_AUTORISEE"}
 		}
 		// Les deux titulaires sont contrôlés : un client restreint ne doit ni
@@ -624,6 +748,18 @@ func (s *Serveur) validerRetrait(c *gin.Context) {
 
 // ─── Consultation ───────────────────────────────────────────────────────────
 
+// comptesDu renvoie les identifiants des comptes d'un sociétaire.
+//
+// Sert à cantonner un client à ses propres écritures : sans cette borne, une
+// requête sur l'historique lui rendrait les mouvements de toute son agence.
+func (s *Serveur) comptesDu(utilisateurID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.db.Model(&CompteLecture{}).
+		Where("utilisateur_id = ?", utilisateurID).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
 func (s *Serveur) lister(c *gin.Context) {
 	claims := jwtauth.ClaimsDe(c)
 
@@ -631,6 +767,23 @@ func (s *Serveur) lister(c *gin.Context) {
 	if claims.Role != organisation.RoleDirectionGenerale {
 		q = q.Where("agence_code = ?", claims.AgenceCode)
 	}
+
+	// Un sociétaire ne consulte que ses propres comptes. Le filtre porte sur
+	// les deux côtés d'un virement : celui qui reçoit doit voir l'écriture
+	// autant que celui qui l'a émise.
+	if claims.Role == organisation.RoleClient {
+		ids, err := s.comptesDu(claims.UtilisateurID)
+		if err != nil {
+			response.Interne(c, err, "lister/comptes")
+			return
+		}
+		if len(ids) == 0 {
+			response.OK(c, []Transaction{})
+			return
+		}
+		q = q.Where("compte_id IN ? OR compte_destination_id IN ?", ids, ids)
+	}
+
 	if compteID := c.Query("compteId"); compteID != "" {
 		id, err := uuid.Parse(compteID)
 		if err != nil {
@@ -656,6 +809,59 @@ func (s *Serveur) lister(c *gin.Context) {
 		return
 	}
 	response.OK(c, transactions)
+}
+
+// detail rend une transaction seule, avec de quoi éditer un reçu.
+//
+// L'historique est plafonné à 200 lignes : rechercher dedans pour retrouver
+// une opération d'il y a six mois ne marcherait pas. Le sociétaire qui veut
+// rééditer un vieux reçu doit pouvoir demander la transaction par sa
+// référence, quel que soit son âge.
+func (s *Serveur) detail(c *gin.Context) {
+	claims := jwtauth.ClaimsDe(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Invalide(c, "Identifiant de transaction invalide", "ID_INVALIDE")
+		return
+	}
+
+	var t Transaction
+	if err := s.db.First(&t, "id = ?", id).Error; err != nil {
+		response.Introuvable(c, "Transaction introuvable")
+		return
+	}
+
+	// Le personnel voit ce qui s'est passé dans son agence ; la Direction
+	// Générale voit tout le réseau ; le sociétaire, ses seuls comptes.
+	autorise := false
+	switch claims.Role {
+	case organisation.RoleDirectionGenerale:
+		autorise = true
+	case organisation.RoleClient:
+		ids, err := s.comptesDu(claims.UtilisateurID)
+		if err != nil {
+			response.Interne(c, err, "detail/comptes")
+			return
+		}
+		for _, cid := range ids {
+			if cid == t.CompteID || (t.CompteDestinationID != nil && cid == *t.CompteDestinationID) {
+				autorise = true
+				break
+			}
+		}
+	default:
+		autorise = t.AgenceCode == claims.AgenceCode
+	}
+
+	// Même réponse qu'une transaction absente : distinguer les deux
+	// permettrait de tester l'existence d'une référence qu'on ne possède pas.
+	if !autorise {
+		response.Introuvable(c, "Transaction introuvable")
+		return
+	}
+
+	response.OK(c, t)
 }
 
 // ─── Erreurs métier ─────────────────────────────────────────────────────────

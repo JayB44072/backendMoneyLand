@@ -25,7 +25,7 @@ const (
 	maxTentatives       = 5
 	dureeBlocage        = 15 * time.Minute
 	messageIdentifiants = "Identifiant ou mot de passe incorrect"
-	messagePinIncorrect = "Code PIN incorrect"
+	messagePinIncorrect = "Numéro de téléphone ou code PIN incorrect"
 )
 
 type Serveur struct {
@@ -138,9 +138,10 @@ func (s *Serveur) connexionPersonnel(c *gin.Context) {
 // ─── Inscription client (mobile) ────────────────────────────────────────────
 
 type requeteInscriptionClient struct {
-	Prenom    string `json:"prenom" binding:"required,min=2,max=100"`
-	Nom       string `json:"nom" binding:"required,min=2,max=100"`
-	Telephone string `json:"telephone" binding:"required"`
+	Prenom        string `json:"prenom" binding:"required,min=2,max=100"`
+	Nom           string `json:"nom" binding:"required,min=2,max=100"`
+	Telephone     string `json:"telephone" binding:"required"`
+	DateNaissance string `json:"dateNaissance" binding:"required"`
 	// Facultatif : un client sans adresse email peut s'inscrire.
 	Email      string `json:"email" binding:"omitempty,email"`
 	CodePin    string `json:"codePin" binding:"required,len=4,numeric"`
@@ -170,8 +171,16 @@ func (s *Serveur) inscriptionClient(c *gin.Context) {
 		return
 	}
 
+	dateNaissance, err := time.Parse("02/01/2006", strings.TrimSpace(req.DateNaissance))
+	if err != nil {
+		dateNaissance, err = time.Parse("2006-01-02", strings.TrimSpace(req.DateNaissance))
+	}
+	if err != nil {
+		response.Invalide(c, "La date de naissance doit etre valide", "DATE_NAISSANCE_INVALIDE")
+		return
+	}
 	var existant Utilisateur
-	err := s.db.Where("telephone = ?", tel).First(&existant).Error
+	err = s.db.Where("telephone = ?", tel).First(&existant).Error
 	if err == nil {
 		response.Erreur(c, 409,
 			"Un compte existe déjà avec ce numéro. Connectez-vous ou utilisez « PIN oublié ».",
@@ -191,13 +200,14 @@ func (s *Serveur) inscriptionClient(c *gin.Context) {
 	pin := string(hash)
 
 	u := Utilisateur{
-		Telephone:  tel,
-		TypeActeur: ActeurClient,
-		CodePin:    &pin,
-		Prenom:     req.Prenom,
-		Nom:        req.Nom,
-		AgenceCode: req.AgenceCode,
-		Actif:      true,
+		Telephone:     tel,
+		TypeActeur:    ActeurClient,
+		CodePin:       &pin,
+		Prenom:        req.Prenom,
+		Nom:           req.Nom,
+		DateNaissance: &dateNaissance,
+		AgenceCode:    req.AgenceCode,
+		Actif:         true,
 	}
 	if e := strings.TrimSpace(req.Email); e != "" {
 		u.Email = &e
@@ -258,7 +268,7 @@ func (s *Serveur) connexionClient(c *gin.Context) {
 	var u Utilisateur
 	err := s.db.Where("telephone = ? AND type_acteur = ?", tel, ActeurClient).First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		response.Erreur(c, 401, "Aucun compte trouvé pour ce numéro", "IDENTIFIANTS_INVALIDES")
+		response.Erreur(c, 401, "Numéro de téléphone ou code PIN incorrect", "IDENTIFIANTS_INVALIDES")
 		return
 	}
 	if err != nil {
@@ -1013,17 +1023,28 @@ func (s *Serveur) listeIDsChefAgenceInterne(c *gin.Context) {
 	c.JSON(200, gin.H{"ids": ids})
 }
 
-// verifierMotDePasse vérifie le mot de passe de l'utilisateur connecté sans
-// créer de nouvelle session. Utilisé pour les actions sensibles (désactivation
-// d'un client, modification critique…).
+// verifierMotDePasse revérifie le secret de l'utilisateur connecté sans créer
+// de nouvelle session. Utilisé avant toute action sensible : consultation d'un
+// solde, virement, désactivation d'un client.
+//
+// Le secret n'est pas le même selon l'acteur : le personnel possède un mot de
+// passe, le sociétaire un code PIN à quatre chiffres. L'appelant envoie l'un
+// ou l'autre ; le contrôle porte sur le champ correspondant à son type. Sans
+// cette distinction, un client ne pourrait jamais confirmer une action — il
+// n'a pas de mot de passe à opposer.
 func (s *Serveur) verifierMotDePasse(c *gin.Context) {
 	claims := jwtauth.ClaimsDe(c)
 
 	var req struct {
-		MotDePasse string `json:"motDePasse" binding:"required"`
+		MotDePasse string `json:"motDePasse"`
+		CodePin    string `json:"codePin"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Invalide(c, "Mot de passe requis", "MOT_DE_PASSE_REQUIS")
+		response.Invalide(c, "Secret requis", "SECRET_REQUIS")
+		return
+	}
+	if req.MotDePasse == "" && req.CodePin == "" {
+		response.Invalide(c, "Renseignez votre code secret", "SECRET_REQUIS")
 		return
 	}
 
@@ -1033,10 +1054,31 @@ func (s *Serveur) verifierMotDePasse(c *gin.Context) {
 		return
 	}
 
-	if u.MotDePasse == nil || bcrypt.CompareHashAndPassword([]byte(*u.MotDePasse), []byte(req.MotDePasse)) != nil {
-		response.Erreur(c, 401, "Mot de passe incorrect", "MOT_DE_PASSE_INCORRECT")
+	// Un échec répété ici mène au même blocage qu'à la connexion : sans cela,
+	// cet endpoint offrirait un moyen de forcer un code PIN sans limite.
+	if u.EstBloque() {
+		minutes := int(time.Until(*u.BloqueJusqua).Minutes()) + 1
+		response.Erreur(c, 429,
+			"Trop de tentatives échouées. Réessayez dans "+pluriel(minutes, "minute")+".",
+			"COMPTE_BLOQUE")
 		return
 	}
+
+	attendu, fourni, message := u.MotDePasse, req.MotDePasse, "Mot de passe incorrect"
+	if u.TypeActeur == ActeurClient {
+		attendu, fourni, message = u.CodePin, req.CodePin, "Code secret incorrect"
+	}
+
+	if attendu == nil || bcrypt.CompareHashAndPassword([]byte(*attendu), []byte(fourni)) != nil {
+		s.enregistrerEchec(&u)
+		response.Erreur(c, 401, message, "SECRET_INCORRECT")
+		return
+	}
+
+	// Le compteur repart de zéro : une saisie correcte efface les tentatives
+	// malheureuses qui l'ont précédée.
+	s.db.Model(&Utilisateur{}).Where("id = ?", u.ID).
+		Update("tentatives_echouees", 0)
 
 	response.OK(c, gin.H{"valide": true})
 }

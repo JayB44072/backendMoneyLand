@@ -48,7 +48,10 @@ func main() {
 	{
 		api.GET("/simulation", s.simuler)
 
+		// Le client dépose lui-même sa demande depuis le mobile ; le guichet peut
+		// aussi la saisir pour un client venu en agence.
 		api.POST("/demandes", jwtauth.ExigerRole(
+			organisation.RoleClient,
 			organisation.RoleGuichetiere,
 			organisation.RoleDirecteurAgence,
 			organisation.RoleRepresentantDirecteur,
@@ -69,7 +72,10 @@ func main() {
 		api.GET("", s.listerCredits)
 		api.GET("/:id/echeancier", s.echeancier)
 
+		// Le client rembourse lui-même depuis le mobile ; la caissière encaisse
+		// aussi les remboursements versés en espèces au guichet.
 		api.POST("/:id/remboursements", jwtauth.ExigerRole(
+			organisation.RoleClient,
 			organisation.RoleCaissiere,
 			organisation.RoleDirecteurAgence,
 			organisation.RoleRepresentantDirecteur,

@@ -34,9 +34,13 @@ type StatutTransaction string
 
 const (
 	TxEnAttenteValidation StatutTransaction = "en_attente_validation"
-	TxConfirme            StatutTransaction = "confirme"
-	TxRejete              StatutTransaction = "rejete"
-	TxAnnule              StatutTransaction = "annule"
+	// Opération acceptée sur le fond, mais que le coffre de l'agence ne peut
+	// pas servir : elle attend un approvisionnement du siège. Le compte du
+	// client n'est pas encore débité — l'argent n'a pas bougé.
+	TxEnAttenteFonds StatutTransaction = "en_attente_fonds"
+	TxConfirme       StatutTransaction = "confirme"
+	TxRejete         StatutTransaction = "rejete"
+	TxAnnule         StatutTransaction = "annule"
 )
 
 // Transaction est le registre immuable des mouvements d'argent.
@@ -64,7 +68,11 @@ type Transaction struct {
 	// Taux appliqué au moment de l'opération — figé pour l'auditabilité.
 	TauxCommission *float64 `gorm:"type:decimal(5,4)" json:"tauxCommission"`
 
-	OperateurMobile  *string `gorm:"size:50" json:"operateurMobile"`
+	OperateurMobile *string `gorm:"size:50" json:"operateurMobile"`
+	// Numéro Mobile Money utilisé. Sans lui, un client qui possède plusieurs
+	// numéros ne peut pas savoir depuis lequel l'opération a été faite, et un
+	// litige avec l'opérateur devient impossible à instruire.
+	TelephoneMobile  *string `gorm:"size:20" json:"telephoneMobile"`
 	ReferenceExterne *string `gorm:"size:100" json:"referenceExterne"`
 	Description      *string `gorm:"size:255" json:"description"`
 
@@ -97,10 +105,10 @@ type CompteLecture struct {
 	// Titulaire du compte dans auth.utilisateurs — source de vérité des clients.
 	UtilisateurID uuid.UUID                `gorm:"type:uuid"`
 	NumeroCompte  string                   `gorm:"size:30"`
-	Type         organisation.CodeProduit `gorm:"size:5"`
-	Solde        int64
-	Statut       string `gorm:"size:20"`
-	AgenceCode   string `gorm:"size:20"`
+	Type          organisation.CodeProduit `gorm:"size:5"`
+	Solde         int64
+	Statut        string `gorm:"size:20"`
+	AgenceCode    string `gorm:"size:20"`
 }
 
 func (CompteLecture) TableName() string { return "comptes.comptes_bancaires" }
